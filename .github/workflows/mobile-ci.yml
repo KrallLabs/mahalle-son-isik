@@ -2,7 +2,9 @@ name: Mobile CI
 
 on:
   push:
-    branches: [mobile-kmp-skeleton]
+    branches:
+      - mobile-kmp-skeleton
+      - playable-compose-prototype
     paths:
       - "mobile/**"
       - ".github/workflows/mobile-ci.yml"
