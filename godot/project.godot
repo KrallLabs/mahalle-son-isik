@@ -1,0 +1,16 @@
+; Godot project bootstrap.
+; Engine version, renderer, main scene and export presets remain intentionally unset
+; until the Stage 2 technical choices are approved.
+
+config_version=5
+
+[application]
+
+config/name="Mahalle: Son Işık"
+config/description="Mobil öncelikli 3D mahalle keşif ve ışığı yeniden kurma prototipi."
+
+[display]
+
+window/size/viewport_width=720
+window/size/viewport_height=1280
+window/handheld/orientation=1
