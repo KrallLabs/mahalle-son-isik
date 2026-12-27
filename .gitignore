@@ -5,3 +5,33 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Godot generated/imported cache
+.godot/
+
+# Godot export credentials and local secrets
+**/export_credentials.cfg
+.env
+.env.*
+!.env.example
+
+# Local build/export output
+/build/
+/dist/
+*.apk
+*.aab
+*.ipa
+*.keystore
+*.jks
+
+# Blender temporary/backup files
+*.blend1
+*.blend2
+*.blend@
+*.tmp
+
+# Operating system / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
