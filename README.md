@@ -8,7 +8,7 @@ Oyuncular kısa keşif turlarında ışık kaynaklarını, kayıp eşyaları ve 
 
 ## 1. Proje hedefleri
 
-- iOS ve Android mobil platformlarını desteklemek.
+- Android mobil platformunu desteklemek.
 - Kısa, tekrar oynanabilir keşif turları sunmak.
 - Mahalledeki kalıcı ilerlemeyi görünür kılmak.
 - Keşif, kaynak toplama ve hikâye anlatımını birleştirmek.
@@ -293,6 +293,7 @@ Aşağıdaki konular ayrı karar ve doğrulama gerektirir:
 - `ALREADY_RECOVERED` audit kaydı davranışı.
 - Rate limit eşiklerinin üretim ölçümleriyle değerlendirilmesi.
 - Gerçek zamanlı eşli oyun.
+- iOS platform desteği (kapsam dışı bırakıldı).
 
 Bu konular sessizce uygulanmış veya onaylanmış kabul edilmemelidir.
 
