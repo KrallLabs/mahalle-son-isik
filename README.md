@@ -1,7 +1,7 @@
 # Mahalle: Son Işık
 
 > **Güncel Prototip Durumu (Aktif Çalışma Ortamı):**
-> - **Hedef platform:** Android telefon (mobil tarayıcı / dikey ekran, tek elle dokunmatik kontrol) ve web. **iOS proje kapsamından çıkarılmıştır.**
+> - **Hedef platform:** Android telefon (mobil tarayıcı / dikey ekran, tek elle dokunmatik kontrol) ve web. **iOS uzun vadeli hedef olarak korunur; bu Android paketleme işi iOS kapsamını kaldırmaz.**
 > - **Çalışan uygulama:** Node.js + Express (`server.ts`) ve React + Vite + Three.js (`src/game/*`, `src/components/GameHud.tsx`).
 > - **Veri saklama:** Aktif Node.js sunucusu **geçici bellek içi (`Map`)** depolama kullanır; sunucu yeniden başlatıldığında run kayıtları sıfırlanır. Ücretli bulut veritabanı veya dış servis kullanılmamaktadır.
 > - **Korunan GitHub iskelet dosyaları:** Aşağıda belgelenen Python/FastAPI/SQLAlchemy/PostgreSQL/Redis/ARQ dosyaları (`app/`, `alembic/`, `pyproject.toml`, `.github/workflows/ci.yml`) GitHub'dan alınan taslak/iskelet dosyalar olarak korunmuştur; aktif çalışma zamanı Node.js/Three.js uygulamasıdır.
@@ -14,7 +14,7 @@ Oyuncular kısa keşif turlarında ışık kaynaklarını, kayıp eşyaları ve 
 
 ## 1. Proje hedefleri
 
-- Android mobil platformunu (tarayıcı/dikey ekran) desteklemek (iOS kapsam dışı).
+- Android mobil platformunu (tarayıcı/dikey ekran) desteklemek; iOS uzun vadeli hedefini korumak.
 - Kısa, tekrar oynanabilir keşif turları sunmak.
 - Mahalledeki kalıcı ilerlemeyi görünür kılmak.
 - Keşif, kaynak toplama ve hikâye anlatımını birleştirmek.
