@@ -79,6 +79,38 @@ export async function recordBackendCheckpoint(
   }
 }
 
+export async function recordBackendEvent(
+  runId: string | null,
+  eventId: string,
+  eventType: string,
+  payload: Record<string, unknown> = {},
+): Promise<ApiResult<boolean>> {
+  if (!runId) {
+    return { ok: false, data: false, error: 'Aktif run_id yok' };
+  }
+  try {
+    const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event_id: eventId,
+        event_type: eventType,
+        payload,
+      }),
+    });
+    if (!res.ok) {
+      const msg = `Olay kaydedilemedi (${eventType}, HTTP ${res.status})`;
+      console.warn('[api]', msg);
+      return { ok: false, data: false, error: msg };
+    }
+    return { ok: true, data: true, error: null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Ağ bağlantısı hatası';
+    console.warn('[api] recordBackendEvent başarısız:', msg);
+    return { ok: false, data: false, error: msg };
+  }
+}
+
 export async function finishBackendRun(
   runId: string | null,
   finishRequestId: string,

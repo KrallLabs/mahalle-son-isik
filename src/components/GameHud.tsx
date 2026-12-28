@@ -8,9 +8,90 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
+import {
+  MAINTENANCE_LEGEND,
+  OLD_CABLE_COLOR_LABEL,
+  PUZZLE_CLUE_DEFS,
+  TERMINAL_PORT_DEFS,
+  TerminalPortId,
+  TerminalShapeId,
+} from '../game/generatorPuzzle';
+import {
+  HOUSE_LOAD_SWITCHES,
+  PierTileKind,
+  RouteNodeId,
+} from '../game/nodePuzzles';
 import { CharacterGender, GameSnapshot, MoveInput } from '../game/types';
+
+function ConduitPipeGlyph({
+  kind,
+  energized,
+}: {
+  kind: PierTileKind;
+  energized: boolean;
+}) {
+  const stroke = energized ? '#f7b945' : '#536f82';
+  const rim = energized ? '#fde68a' : '#2f4554';
+  return (
+    <svg width={52} height={52} viewBox="0 0 60 60" aria-hidden="true">
+      {kind === 'straight' ? (
+        <>
+          <rect x={22} y={0} width={16} height={60} fill={rim} rx={2} />
+          <rect x={25} y={0} width={10} height={60} fill={stroke} />
+          <line x1={30} y1={4} x2={30} y2={56} stroke={energized ? '#fff5cc' : '#3d5667'} strokeWidth={1.6} strokeDasharray="5 5" />
+        </>
+      ) : (
+        <>
+          <path d="M22,0 L38,0 L38,22 L60,22 L60,38 L22,38 Z" fill={rim} />
+          <path d="M25,0 L35,0 L35,25 L60,25 L60,35 L25,35 Z" fill={stroke} />
+          <path
+            d="M30,4 L30,26 Q30,30 34,30 L56,30"
+            fill="none"
+            stroke={energized ? '#fff5cc' : '#3d5667'}
+            strokeWidth={1.6}
+            strokeDasharray="5 5"
+          />
+        </>
+      )}
+      <circle cx={30} cy={30} r={4.5} fill={energized ? '#fef08a' : '#283d4c'} stroke={rim} strokeWidth={1.4} />
+    </svg>
+  );
+}
+
+function ShapeGlyph({
+  shape,
+  fill = 'currentColor',
+  stroke = 'none',
+  size = 16,
+}: {
+  shape: TerminalShapeId;
+  fill?: string;
+  stroke?: string;
+  size?: number;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      {shape === 'triangle' && (
+        <polygon points="10,3 17,16 3,16" fill={fill} stroke={stroke} strokeWidth={1.6} />
+      )}
+      {shape === 'circle' && (
+        <circle cx={10} cy={10} r={6.5} fill={fill} stroke={stroke} strokeWidth={1.6} />
+      )}
+      {shape === 'square' && (
+        <rect x={4} y={4} width={12} height={12} rx={1} fill={fill} stroke={stroke} strokeWidth={1.6} />
+      )}
+    </svg>
+  );
+}
 
 interface GameHudProps {
   snapshot: GameSnapshot;
@@ -23,8 +104,18 @@ interface GameHudProps {
   onCameraSensitivityChange: (value: number) => void;
   onToggleLantern: () => void;
   onLanternFocus: (focused: boolean) => void;
+  onToggleTerminalPanel: (open?: boolean) => void;
+  onTryStartGenerator: () => void;
+  onSelectTerminalPort: (portId: TerminalPortId) => void;
   onActivateGenerator: () => void;
   onToggleMute: () => void;
+  onOpenNodePuzzle: (nodeId?: RouteNodeId) => void;
+  onCloseNodePuzzle: () => void;
+  onRotatePierTile: (index: number) => void;
+  onWipeHouseSalt: (index: number) => void;
+  onToggleHouseSwitch: (index: number) => void;
+  onToggleRoadsideRelay: (index: number) => void;
+  onResetRoadsideRelay: () => void;
 }
 
 const STICK_RADIUS = 42;
@@ -40,8 +131,18 @@ export const GameHud: React.FC<GameHudProps> = ({
   onCameraSensitivityChange,
   onToggleLantern,
   onLanternFocus,
+  onToggleTerminalPanel,
+  onTryStartGenerator,
+  onSelectTerminalPort,
   onActivateGenerator,
   onToggleMute,
+  onOpenNodePuzzle,
+  onCloseNodePuzzle,
+  onRotatePierTile,
+  onWipeHouseSalt,
+  onToggleHouseSwitch,
+  onToggleRoadsideRelay,
+  onResetRoadsideRelay,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
@@ -321,9 +422,18 @@ export const GameHud: React.FC<GameHudProps> = ({
             className="pointer-events-auto mx-auto mt-2 w-[min(360px,92vw)] rounded-xl border border-[#b47c22]/75 bg-[#0b1a25]/92 px-4 py-3 text-center"
           >
             <div className="flex items-start justify-between gap-2">
-              <h2 className="font-display flex-1 text-left text-base font-semibold text-[#fde68a] sm:text-lg">
-                Bu sokakta ışık yeniden yandı.
-              </h2>
+              <div className="flex-1 text-left">
+                <h2 className="font-display text-base font-semibold text-[#fde68a] sm:text-lg">
+                  {snapshot.lightingZones.house
+                    ? 'Sokak ve evler yeniden aydınlandı.'
+                    : 'Sahil sokağında ilk ışık yandı.'}
+                </h2>
+                <p className="mt-1 text-xs leading-snug text-[#b5cad7]">
+                  {snapshot.lightingZones.house
+                    ? 'Pencerelerde sıcak ışıklar yanıyor; iskele hâlâ karanlıkta.'
+                    : 'Elektrik evlere ulaşıyor; iskele hâlâ karanlıkta.'}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={onDismissCompletion}
@@ -394,25 +504,580 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {isPlayable && (
           <div className="mt-auto flex flex-col gap-2 px-3 pb-3 sm:px-5 sm:pb-5">
-            {snapshot.nearGenerator && !snapshot.generatorStarted && (
-              <div className="flex justify-center" onPointerDown={stopBubble}>
-                <button
-                  type="button"
-                  disabled={!snapshot.canActivateGenerator}
-                  onClick={onActivateGenerator}
-                  className={`pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a] ${
-                    snapshot.canActivateGenerator
-                      ? 'bg-[#f59e0b] text-[#111921] hover:bg-[#fbbf24]'
-                      : 'cursor-not-allowed border border-[#345063] bg-[#0e202c]/95 text-[#91aebf]'
-                  }`}
+            {/* Compact grounded terminal distribution panel (non-blocking: movement & camera remain usable) */}
+            {snapshot.nearGenerator &&
+              !snapshot.generatorStarted &&
+              snapshot.generatorPuzzle.panelOpen && (
+                <div
+                  data-testid="generator-panel"
+                  onPointerDown={stopBubble}
+                  className="pointer-events-auto mx-auto w-[min(360px,94vw)] rounded-xl border border-[#8f7140]/80 bg-[#0b1822]/96 p-3.5 text-left"
                 >
-                  <Power className="h-4 w-4 shrink-0" />
-                  <span>
-                    {snapshot.canActivateGenerator
-                      ? 'Jeneratörü çalıştır'
-                      : 'Önce kablo noktalarını keşfedin'}
-                  </span>
-                </button>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#ecd5a3]">
+                        Jeneratör Bağlantı Kutusu
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-[#9eb7c7]">
+                        İpuçları: {snapshot.generatorPuzzle.cluesFoundCount} /{' '}
+                        {snapshot.generatorPuzzle.totalClues}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleTerminalPanel(false)}
+                      aria-label="Bağlantı panelini kapat"
+                      className="flex h-8 w-8 items-center justify-center rounded-md text-[#9eb7c7] hover:bg-[#173041] hover:text-[#fde68a]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Discovered physical clue notes */}
+                  <div className="mt-2.5 grid grid-cols-1 gap-1.5 border-t border-[#223948] pt-2 text-[11px]">
+                    {PUZZLE_CLUE_DEFS.map((clue) => {
+                      const found = snapshot.generatorPuzzle.cluesFound[clue.id];
+                      return (
+                        <div
+                          key={clue.id}
+                          className="flex items-center justify-between gap-2 rounded border border-[#223a49] bg-[#10212e] px-2.5 py-1.5"
+                        >
+                          <span className={found ? 'text-[#e5d09e]' : 'text-[#6c8697]'}>
+                            {found ? clue.label : 'İpucu keşfedilmedi'}
+                          </span>
+                          <span
+                            className={`text-right ${found ? 'text-[#b7cdda]' : 'text-[#557082]'}`}
+                          >
+                            {found ? clue.shortNote : '?'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Two-clue summary: shown ONLY as each clue is actually discovered */}
+                  {(snapshot.generatorPuzzle.tracesRevealed ||
+                    snapshot.generatorPuzzle.cluesFound.house_wall_label) && (
+                    <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-[#294456] bg-[#0e1e29] p-2 text-[11px]">
+                      {snapshot.generatorPuzzle.tracesRevealed && (
+                        <div className="flex items-center justify-between gap-2 text-[#d6e4ed]">
+                          <span className="text-[#9cb7c8]">Eski kablo izi:</span>
+                          <span className="font-semibold text-[#e6b355]">
+                            {OLD_CABLE_COLOR_LABEL}
+                          </span>
+                        </div>
+                      )}
+                      {snapshot.generatorPuzzle.cluesFound.house_wall_label && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1e3545] pt-1.5">
+                          {MAINTENANCE_LEGEND.map((entry) => (
+                            <span
+                              key={entry.shape}
+                              className="inline-flex items-center gap-1 text-[#d1e0e9]"
+                            >
+                              <ShapeGlyph
+                                shape={entry.shape}
+                                fill={entry.swatchHex}
+                                stroke="#dce6ed"
+                                size={13}
+                              />
+                              <span>{entry.colorName}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 3 neutral shape-stamped terminal ports (no color spoiler on buttons) */}
+                  <div className="mt-2.5 flex flex-col gap-1.5">
+                    {TERMINAL_PORT_DEFS.map((port) => {
+                      const isConnected = snapshot.generatorPuzzle.repairedPort === port.id;
+                      const locked =
+                        !snapshot.generatorPuzzle.canRepair &&
+                        snapshot.generatorPuzzle.repairedPort !== 'B';
+                      return (
+                        <button
+                          key={port.id}
+                          type="button"
+                          onClick={() => onSelectTerminalPort(port.id)}
+                          className={`flex min-h-[44px] w-full items-center justify-between rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                            isConnected
+                              ? 'border-[#fbbf24] bg-[#c98a22] text-[#111921]'
+                              : locked
+                                ? 'border-[#273f4f] bg-[#0f202c] text-[#7f9cae]'
+                                : 'border-[#3b586b] bg-[#132938] text-[#e4eef5] hover:border-[#d6a34a]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <ShapeGlyph
+                              shape={port.shape}
+                              fill={isConnected ? '#111921' : '#9ab4c5'}
+                              size={15}
+                            />
+                            <span>{port.label}</span>
+                          </span>
+                          <span
+                            className={`text-[11px] ${isConnected ? 'text-[#111921]' : 'text-[#9ab4c5]'}`}
+                          >
+                            {isConnected ? 'Bağlandı' : port.tag}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {snapshot.generatorPuzzle.lastFeedback && (
+                    <p
+                      className={`mt-2 text-[11px] leading-snug ${
+                        snapshot.generatorPuzzle.lastAttemptError
+                          ? 'text-[#f0a56b]'
+                          : 'text-[#e3cf9d]'
+                      }`}
+                    >
+                      {snapshot.generatorPuzzle.lastFeedback}
+                    </p>
+                  )}
+                </div>
+              )}
+
+            {/* Interactive Node Mini-Puzzle Panel (Pier Bridge / House Wall / Roadside Relays) */}
+            {snapshot.nodePuzzle.openNodeId && !snapshot.generatorStarted && (
+              <div
+                data-testid="node-puzzle-panel"
+                onPointerDown={stopBubble}
+                className="pointer-events-auto mx-auto max-h-[58vh] w-[min(368px,94vw)] overflow-y-auto rounded-xl border border-[#8f7140]/85 bg-[#0a1822]/96 p-3.5 text-left"
+              >
+                {snapshot.nodePuzzle.openNodeId === 'node_1_start' && (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#ecd5a3]">
+                          Tuzlu Kablo Köprüsü
+                        </h3>
+                        <p className="mt-0.5 text-[11px] text-[#9eb7c7]">
+                          Boru parçalarını döndürüp girişi çıkışa bağlayın.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onCloseNodePuzzle}
+                        aria-label="Bulmaca panelini kapat"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#9eb7c7] hover:bg-[#173041] hover:text-[#fde68a]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="mt-3 flex items-center gap-1.5">
+                      <div className="flex shrink-0 flex-col items-center justify-between self-stretch py-4 text-[10px] font-semibold">
+                        <span className="rounded border border-[#fbbf24]/70 bg-[#2b220e] px-1.5 py-0.5 text-[#fde68a]">
+                          Giriş
+                        </span>
+                        <span className="text-[#456072]">·</span>
+                      </div>
+
+                      <div className="grid flex-1 grid-cols-3 gap-1.5 rounded-lg border border-[#243d4e] bg-[#0e1f2b] p-2">
+                        {snapshot.nodePuzzle.pierBridge.tiles.map((tile, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => onRotatePierTile(idx)}
+                            disabled={snapshot.nodePuzzle.pierBridge.solved}
+                            aria-label={`Boru parçası ${idx + 1} döndür`}
+                            className={`flex h-[68px] items-center justify-center overflow-hidden rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
+                              tile.energized
+                                ? 'border-[#d69828] bg-[#211c11]'
+                                : 'border-[#2c4759] bg-[#122634] hover:border-[#6a889b]'
+                            }`}
+                          >
+                            <div
+                              className="transition-transform duration-200 ease-out"
+                              style={{ transform: `rotate(${tile.rotation * 90}deg)` }}
+                            >
+                              <ConduitPipeGlyph kind={tile.kind} energized={tile.energized} />
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex shrink-0 flex-col items-center justify-between self-stretch py-4 text-[10px] font-semibold">
+                        <span className="text-[#456072]">·</span>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 ${
+                            snapshot.nodePuzzle.pierBridge.solved
+                              ? 'border-[#fbbf24] bg-[#c98a22] text-[#111921]'
+                              : 'border-[#335064] bg-[#10212e] text-[#8ea9ba]'
+                          }`}
+                        >
+                          Çıkış
+                        </span>
+                      </div>
+                    </div>
+
+                    {snapshot.nodePuzzle.pierBridge.solved ? (
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#d69828]/80 bg-[#231d0f] px-3 py-2">
+                        <span className="text-[11px] font-medium text-[#fde68a]">
+                          İskele hattı açıldı! Taşan kehribar kabloları izleyin.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onCloseNodePuzzle}
+                          className="min-h-[36px] shrink-0 rounded-md bg-[#f59e0b] px-3 text-xs font-semibold text-[#111921] hover:bg-[#fbbf24]"
+                        >
+                          Devam
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-center text-[11px] text-[#8fa9ba]">
+                        Hamle: {snapshot.nodePuzzle.pierBridge.moveCount} · Dokununca 90° döner
+                      </p>
+                    )}
+                  </>
+                )}
+
+                {snapshot.nodePuzzle.openNodeId === 'node_2_detour' && (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#ecd5a3]">
+                          Tuz Tabakası &amp; Yük Dengesi
+                        </h3>
+                        <p className="mt-0.5 text-[11px] text-[#9eb7c7]">
+                          Etiketi temizleyin ve yük göstergesini {snapshot.nodePuzzle.houseWall.targetLoad} yapın.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onCloseNodePuzzle}
+                        aria-label="Bulmaca panelini kapat"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#9eb7c7] hover:bg-[#173041] hover:text-[#fde68a]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {/* Step A: Maintenance legend covered by tappable salt-crust patches */}
+                    <div className="relative mt-2.5 overflow-hidden rounded-lg border border-[#3a5566] bg-[#132836] p-3">
+                      <div className="text-center text-[10px] font-semibold tracking-wider text-[#b7cfde]">
+                        BAKIM ETİKETİ · RENK ↔ ŞEKİL
+                      </div>
+                      <div className="mt-2 flex items-center justify-around gap-2 text-xs font-medium text-[#e4eef5]">
+                        {MAINTENANCE_LEGEND.map((entry) => (
+                          <span key={entry.shape} className="inline-flex items-center gap-1.5">
+                            <ShapeGlyph
+                              shape={entry.shape}
+                              fill={entry.swatchHex}
+                              stroke="#dce6ed"
+                              size={15}
+                            />
+                            <span>{entry.colorName}</span>
+                          </span>
+                        ))}
+                      </div>
+
+                      {!snapshot.nodePuzzle.houseWall.allSaltCleared && (
+                        <div className="absolute inset-0 grid grid-cols-3 grid-rows-2">
+                          {snapshot.nodePuzzle.houseWall.saltCleared.map((cleared, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => onWipeHouseSalt(idx)}
+                              disabled={cleared}
+                              aria-label={`Tuz lekesi ${idx + 1} temizle`}
+                              className={`flex items-center justify-center border border-[#5f7d8f]/35 text-[10px] font-medium transition-opacity duration-200 ${
+                                cleared
+                                  ? 'pointer-events-none opacity-0'
+                                  : 'bg-[#b8cad6]/92 text-[#233a48] hover:bg-[#cfe0ea]'
+                              }`}
+                            >
+                              Sil
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Step B: Analog coastal load gauge targeting 3 */}
+                    <div className="mt-2.5 rounded-lg border border-[#243d4e] bg-[#0e1f2b] p-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#9cb7c8]">Hat yükü dengesi</span>
+                        <span
+                          className={`font-semibold tabular-nums ${
+                            snapshot.nodePuzzle.houseWall.loadMatched
+                              ? 'text-[#fbbf24]'
+                              : 'text-[#dce6ed]'
+                          }`}
+                        >
+                          {snapshot.nodePuzzle.houseWall.currentLoad} / Hedef{' '}
+                          {snapshot.nodePuzzle.houseWall.targetLoad}
+                        </span>
+                      </div>
+
+                      {/* Gauge bar (-2 .. 7) with target tick at 3 */}
+                      <div className="relative mt-2 h-3 w-full overflow-hidden rounded border border-[#2e4b5f] bg-[#0a1620]">
+                        <div
+                          className={`h-full transition-[width] duration-200 ${
+                            snapshot.nodePuzzle.houseWall.loadMatched
+                              ? 'bg-[#f59e0b]'
+                              : 'bg-[#4f7c94]'
+                          }`}
+                          style={{
+                            width: `${Math.max(
+                              0,
+                              Math.min(100, ((snapshot.nodePuzzle.houseWall.currentLoad + 2) / 9) * 100),
+                            )}%`,
+                          }}
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="absolute bottom-0 top-0 w-0.5 bg-[#fde68a]"
+                          style={{ left: `${((3 + 2) / 9) * 100}%` }}
+                        />
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                        {HOUSE_LOAD_SWITCHES.map((sw, idx) => {
+                          const active = snapshot.nodePuzzle.houseWall.switches[idx];
+                          return (
+                            <button
+                              key={sw.id}
+                              type="button"
+                              onClick={() => onToggleHouseSwitch(idx)}
+                              disabled={snapshot.nodePuzzle.houseWall.solved}
+                              className={`flex min-h-[44px] flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                                active
+                                  ? 'border-[#fbbf24] bg-[#c98a22] text-[#111921]'
+                                  : 'border-[#335064] bg-[#132938] text-[#dce6ed] hover:border-[#d6a34a]'
+                              }`}
+                            >
+                              <span>{sw.label}</span>
+                              <span
+                                className={`text-[11px] tabular-nums ${
+                                  active ? 'text-[#111921]' : 'text-[#9ab4c5]'
+                                }`}
+                              >
+                                {sw.delta > 0 ? `+${sw.delta}` : sw.delta}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {snapshot.nodePuzzle.houseWall.solved ? (
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#d69828]/80 bg-[#231d0f] px-3 py-2">
+                        <span className="text-[11px] font-medium text-[#fde68a]">
+                          Ev duvarı dengelendi! Sokak kenarındaki parlayan uçları izleyin.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onCloseNodePuzzle}
+                          className="min-h-[36px] shrink-0 rounded-md bg-[#f59e0b] px-3 text-xs font-semibold text-[#111921] hover:bg-[#fbbf24]"
+                        >
+                          Devam
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex items-center justify-center gap-3 text-[11px]">
+                        <span
+                          className={
+                            snapshot.nodePuzzle.houseWall.allSaltCleared
+                              ? 'font-medium text-[#fbbf24]'
+                              : 'text-[#8fa9ba]'
+                          }
+                        >
+                          {snapshot.nodePuzzle.houseWall.allSaltCleared
+                            ? '✓ Tuz temizlendi'
+                            : `Tuz: ${snapshot.nodePuzzle.houseWall.saltClearedCount}/${snapshot.nodePuzzle.houseWall.saltTotal}`}
+                        </span>
+                        <span aria-hidden="true" className="text-[#456072]">·</span>
+                        <span
+                          className={
+                            snapshot.nodePuzzle.houseWall.loadMatched
+                              ? 'font-medium text-[#fbbf24]'
+                              : 'text-[#8fa9ba]'
+                          }
+                        >
+                          {snapshot.nodePuzzle.houseWall.loadMatched
+                            ? '✓ Yük dengeli (3)'
+                            : `Hedef yük: ${snapshot.nodePuzzle.houseWall.targetLoad}`}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {snapshot.nodePuzzle.openNodeId === 'node_3_generator' && (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#ecd5a3]">
+                          Bağlı Röleler
+                        </h3>
+                        <p className="mt-0.5 text-[11px] text-[#9eb7c7]">
+                          Her şalter yanındaki röleleri de çevirir; dördünü de yakın.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onCloseNodePuzzle}
+                        aria-label="Bulmaca panelini kapat"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#9eb7c7] hover:bg-[#173041] hover:text-[#fde68a]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="mt-3 rounded-lg border border-[#243d4e] bg-[#0e1f2b] p-3">
+                      <div className="grid grid-cols-4 gap-2">
+                        {snapshot.nodePuzzle.roadsideRelay.levers.map((on, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => onToggleRoadsideRelay(idx)}
+                            disabled={snapshot.nodePuzzle.roadsideRelay.solved}
+                            aria-label={`Röle ${idx + 1} değiştir`}
+                            className={`flex min-h-[76px] flex-col items-center justify-between rounded-lg border p-2 transition-colors ${
+                              on
+                                ? 'border-[#fbbf24] bg-[#241e10] text-[#fde68a]'
+                                : 'border-[#335064] bg-[#122634] text-[#9cb7c8] hover:border-[#6a889b]'
+                            }`}
+                          >
+                            <span
+                              className={`h-3 w-3 rounded-full border ${
+                                on
+                                  ? 'border-[#fde68a] bg-[#f59e0b]'
+                                  : 'border-[#3f5d72] bg-[#0b1822]'
+                              }`}
+                            />
+                            <span className="text-sm font-semibold tabular-nums">
+                              {idx + 1}
+                            </span>
+                            <span className="text-[10px]">{on ? 'Açık' : 'Kapalı'}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="mt-2 flex items-center justify-around px-3 text-[10px] text-[#6d8a9d]">
+                        <span>1↔2</span>
+                        <span>2↔3</span>
+                        <span>3↔4</span>
+                      </div>
+                    </div>
+
+                    {snapshot.nodePuzzle.roadsideRelay.solved ? (
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#d69828]/80 bg-[#231d0f] px-3 py-2">
+                        <span className="text-[11px] font-medium text-[#fde68a]">
+                          Tüm röleler açık! Son kablo parçaları jeneratöre uzanıyor.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onCloseNodePuzzle}
+                          className="min-h-[36px] shrink-0 rounded-md bg-[#f59e0b] px-3 text-xs font-semibold text-[#111921] hover:bg-[#fbbf24]"
+                        >
+                          Devam
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#8fa9ba] tabular-nums">
+                          {snapshot.nodePuzzle.roadsideRelay.litCount}/4 açık · Hamle:{' '}
+                          {snapshot.nodePuzzle.roadsideRelay.moveCount}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onResetRoadsideRelay}
+                          className="min-h-[36px] rounded-md border border-[#355164] bg-[#112432] px-3 text-xs font-medium text-[#dce6ed] hover:border-[#d6a34a]"
+                        >
+                          Sıfırla
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Contextual near-node action trigger */}
+            {!snapshot.nodePuzzle.openNodeId &&
+              !snapshot.generatorPuzzle.panelOpen &&
+              !snapshot.generatorStarted &&
+              snapshot.nodePuzzle.nearNodeId &&
+              snapshot.nodePuzzle.nearNodeLabel && (
+                <div className="flex justify-center" onPointerDown={stopBubble}>
+                  {snapshot.nodePuzzle.nearNodeAlreadySolved ? (
+                    <span className="pointer-events-none rounded-lg border border-[#5f4d28] bg-[#171d1e]/92 px-3 py-2 text-xs font-medium text-[#d8c498]">
+                      {snapshot.nodePuzzle.nearNodeLabel} bağlandı
+                    </span>
+                  ) : snapshot.nodePuzzle.nearNodeLockedByOrder ? (
+                    <span className="pointer-events-none rounded-lg border border-[#324d5f] bg-[#0a1822]/92 px-3 py-2 text-xs text-[#9cb7c8]">
+                      Önce {snapshot.nextNodeLabel ?? 'önceki noktayı'} çözün
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenNodePuzzle(snapshot.nodePuzzle.nearNodeId ?? undefined)}
+                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                    >
+                      <Wrench className="h-4 w-4 shrink-0" />
+                      <span>Bulmacayı aç: {snapshot.nodePuzzle.nearNodeLabel}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+            {/* Subtle grounded clue inspection note when near a discovered/nearby prop */}
+            {!snapshot.generatorPuzzle.panelOpen &&
+              !snapshot.nodePuzzle.openNodeId &&
+              !snapshot.nodePuzzle.nearNodeId &&
+              !snapshot.nearGenerator &&
+              snapshot.generatorPuzzle.nearClueLabel &&
+              snapshot.generatorPuzzle.nearClueDetail &&
+              !snapshot.generatorStarted && (
+                <div className="pointer-events-none mx-auto w-[min(350px,92vw)] rounded-lg border border-[#324d5f] bg-[#0a1822]/90 px-3 py-2 text-center">
+                  <div className="text-[11px] font-semibold text-[#e5cf9e]">
+                    {snapshot.generatorPuzzle.nearClueLabel}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-[#bfd2de]">
+                    {snapshot.generatorPuzzle.nearClueDetail}
+                  </div>
+                </div>
+              )}
+
+            {snapshot.nearGenerator && !snapshot.generatorStarted && (
+              <div className="flex flex-wrap justify-center gap-2" onPointerDown={stopBubble}>
+                {snapshot.generatorPuzzle.repairedPort === 'B' ? (
+                  <button
+                    type="button"
+                    onClick={onActivateGenerator}
+                    className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                  >
+                    <Power className="h-4 w-4 shrink-0" />
+                    <span>Jeneratörü çalıştır</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onToggleTerminalPanel()}
+                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#b48940] bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f0dca8] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
+                    >
+                      <Wrench className="h-4 w-4 shrink-0" />
+                      <span>
+                        {snapshot.generatorPuzzle.panelOpen
+                          ? 'Paneli gizle'
+                          : 'Bağlantı kutusu'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onTryStartGenerator}
+                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#345063] bg-[#0e202c]/95 px-3.5 py-2 text-xs font-medium text-[#b5cad7] transition-colors hover:border-[#f59e0b]/60 whitespace-nowrap sm:text-sm"
+                    >
+                      <Power className="h-4 w-4 shrink-0" />
+                      <span>Çalıştırmayı dene</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
 

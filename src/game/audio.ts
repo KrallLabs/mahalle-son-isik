@@ -186,6 +186,87 @@ export class CoastalAudio {
     }
   }
 
+  playGeneratorFailClunk(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(118, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
+  playSparkError(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.12);
+
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  playRelayConnect(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const click = this.ctx.createOscillator();
+    const clickGain = this.ctx.createGain();
+    click.type = 'triangle';
+    click.frequency.setValueAtTime(280, now);
+    click.frequency.exponentialRampToValueAtTime(120, now + 0.06);
+    clickGain.gain.setValueAtTime(0.11, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    click.connect(clickGain);
+    clickGain.connect(this.masterGain);
+    click.start(now);
+    click.stop(now + 0.08);
+
+    const chime = this.ctx.createOscillator();
+    const chimeGain = this.ctx.createGain();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(440, now + 0.05);
+    chimeGain.gain.setValueAtTime(0.001, now + 0.05);
+    chimeGain.gain.linearRampToValueAtTime(0.085, now + 0.09);
+    chimeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    chime.connect(chimeGain);
+    chimeGain.connect(this.masterGain);
+    chime.start(now + 0.05);
+    chime.stop(now + 0.6);
+  }
+
+  playTraceRevealSoft(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(293.66, now);
+    osc.frequency.exponentialRampToValueAtTime(349.23, now + 0.5);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.05, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.75);
+  }
+
   stopGeneratorHum(): void {
     if (this.generatorOsc && this.generatorGain && this.ctx) {
       const now = this.ctx.currentTime;

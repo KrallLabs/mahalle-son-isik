@@ -1,3 +1,6 @@
+import type { GeneratorPuzzleSnapshotData } from './generatorPuzzle';
+import type { NodePuzzleSnapshotData } from './nodePuzzles';
+
 export type GamePhase = 'title' | 'playing' | 'powered' | 'completed';
 
 export interface Point2D {
@@ -56,6 +59,8 @@ export interface GameSnapshot {
   runId: string | null;
   apiSyncError: string | null;
   contextLost: boolean;
+  generatorPuzzle: GeneratorPuzzleSnapshotData;
+  nodePuzzle: NodePuzzleSnapshotData;
 }
 
 export interface MoveInput {

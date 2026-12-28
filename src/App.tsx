@@ -3,9 +3,18 @@ import { GameHud } from './components/GameHud';
 import {
   finishBackendRun,
   recordBackendCheckpoint,
+  recordBackendEvent,
   startBackendRun,
 } from './game/api';
 import { CoastalStreetEngine } from './game/engine';
+import {
+  createInitialGeneratorPuzzleState,
+  TerminalPortId,
+} from './game/generatorPuzzle';
+import {
+  createInitialNodePuzzleSnapshot,
+  RouteNodeId,
+} from './game/nodePuzzles';
 import {
   DEFAULT_CAMERA_PITCH,
   DEFAULT_CAMERA_SENSITIVITY,
@@ -40,7 +49,7 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   },
   discoveredCount: 0,
   totalNodes: 3,
-  nextNodeLabel: 'Başlangıç Bağlantısı',
+  nextNodeLabel: 'İskele Bağlantısı',
   nodes: [],
   nearGenerator: false,
   canActivateGenerator: false,
@@ -52,11 +61,21 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   generatorStarted: false,
   lampLit: false,
   powerProgress: 0,
-  hintText: 'Anı Feneri ile karanlık sahil sokağındaki eski kablo izini takip edin.',
+  hintText: 'İlk kablo noktası iskelede. Anı Feneri ile iskeledeki bağlantı kutusuna gidin.',
   muted: false,
   runId: null,
   apiSyncError: null,
   contextLost: false,
+  generatorPuzzle: {
+    ...createInitialGeneratorPuzzleState(),
+    cluesFoundCount: 0,
+    totalClues: 3,
+    canRepair: false,
+    panelOpen: false,
+    nearClueLabel: null,
+    nearClueDetail: null,
+  },
+  nodePuzzle: createInitialNodePuzzleSnapshot(),
 };
 
 function makeFinishRequestId(): string {
@@ -99,6 +118,17 @@ export const App: React.FC = () => {
             engineRef.current?.setApiSyncError(result.error);
           } else {
             engineRef.current?.setApiSyncError(null);
+          }
+        });
+      },
+      onPuzzleEvent: (eventId, eventType, payload) => {
+        const epoch = runEpochRef.current;
+        const activeRunId = runIdRef.current;
+        if (!activeRunId) return;
+        void recordBackendEvent(activeRunId, eventId, eventType, payload).then((result) => {
+          if (epoch !== runEpochRef.current) return;
+          if (!result.ok) {
+            engineRef.current?.setApiSyncError(result.error);
           }
         });
       },
@@ -196,12 +226,52 @@ export const App: React.FC = () => {
     engineRef.current?.setLanternFocus(focused);
   }, []);
 
+  const handleToggleTerminalPanel = useCallback((open?: boolean) => {
+    engineRef.current?.toggleTerminalPanel(open);
+  }, []);
+
+  const handleTryStartGenerator = useCallback(() => {
+    engineRef.current?.tryStartGenerator();
+  }, []);
+
+  const handleSelectTerminalPort = useCallback((portId: TerminalPortId) => {
+    engineRef.current?.selectTerminalPort(portId);
+  }, []);
+
   const handleActivateGenerator = useCallback(() => {
     engineRef.current?.activateGenerator();
   }, []);
 
   const handleToggleMute = useCallback(() => {
     engineRef.current?.toggleMute();
+  }, []);
+
+  const handleOpenNodePuzzle = useCallback((nodeId?: RouteNodeId) => {
+    engineRef.current?.openNodePuzzle(nodeId);
+  }, []);
+
+  const handleCloseNodePuzzle = useCallback(() => {
+    engineRef.current?.closeNodePuzzle();
+  }, []);
+
+  const handleRotatePierTile = useCallback((index: number) => {
+    engineRef.current?.rotatePierTile(index);
+  }, []);
+
+  const handleWipeHouseSalt = useCallback((index: number) => {
+    engineRef.current?.wipeHouseSaltPatch(index);
+  }, []);
+
+  const handleToggleHouseSwitch = useCallback((index: number) => {
+    engineRef.current?.toggleHouseLoadSwitch(index);
+  }, []);
+
+  const handleToggleRoadsideRelay = useCallback((index: number) => {
+    engineRef.current?.toggleRoadsideRelay(index);
+  }, []);
+
+  const handleResetRoadsideRelay = useCallback(() => {
+    engineRef.current?.resetRoadsideRelay();
   }, []);
 
   return (
@@ -218,8 +288,18 @@ export const App: React.FC = () => {
         onCameraSensitivityChange={handleCameraSensitivityChange}
         onToggleLantern={handleToggleLantern}
         onLanternFocus={handleLanternFocus}
+        onToggleTerminalPanel={handleToggleTerminalPanel}
+        onTryStartGenerator={handleTryStartGenerator}
+        onSelectTerminalPort={handleSelectTerminalPort}
         onActivateGenerator={handleActivateGenerator}
         onToggleMute={handleToggleMute}
+        onOpenNodePuzzle={handleOpenNodePuzzle}
+        onCloseNodePuzzle={handleCloseNodePuzzle}
+        onRotatePierTile={handleRotatePierTile}
+        onWipeHouseSalt={handleWipeHouseSalt}
+        onToggleHouseSwitch={handleToggleHouseSwitch}
+        onToggleRoadsideRelay={handleToggleRoadsideRelay}
+        onResetRoadsideRelay={handleResetRoadsideRelay}
       />
     </main>
   );

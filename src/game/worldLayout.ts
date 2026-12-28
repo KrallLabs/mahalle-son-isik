@@ -78,7 +78,7 @@ export const WALKABLE_ZONES: WalkableZone[] = [
 ];
 
 export const PLAYER_SPAWN: Point2D = { x: 0.0, z: 12.2 };
-export const GENERATOR_POS: Point2D = { x: -1.55, z: -14.2 };
+export const GENERATOR_POS: Point2D = { x: -4.2, z: -15.3 };
 export const HERO_STREETLAMP_POS: Point2D = { x: 2.55, z: -15.9 };
 export const LOCKED_HOUSE_CENTER: Point2D = { x: -12.0, z: -5.0 };
 
@@ -94,9 +94,9 @@ export const PIER_LAMP_POSITIONS: Point2D[] = [
 ];
 
 export const ROUTE_NODE_DEFS = [
-  { seq: 0, id: 'node_1_start', label: 'Başlangıç Bağlantısı', x: -0.35, z: 7.6 },
-  { seq: 1, id: 'node_2_detour', label: 'Duvar Yanı Dönümü', x: 3.6, z: -2.2 },
-  { seq: 2, id: 'node_3_generator', label: 'Jeneratör Girişi', x: -0.6, z: -13.6 },
+  { seq: 0, id: 'node_1_start', label: 'İskele Bağlantısı', x: 10.65, z: -8.75 },
+  { seq: 1, id: 'node_2_detour', label: 'Ev Duvarı Bağlantısı', x: -10.35, z: -0.95 },
+  { seq: 2, id: 'node_3_generator', label: 'Yol Kenarı Kutusu', x: -3.25, z: -7.8 },
 ] as const;
 
 /**
@@ -116,21 +116,21 @@ export const WORLD_OBSTACLES: ObstacleDef[] = [
     blocksCamera: true,
     collider: { minX: -14.6, maxX: -9.4, minZ: -8.2, maxZ: -1.8, label: 'locked_house' },
   },
-  // Generator on the coastal street (clear front/east/north access)
+  // Compact sheltered generator in the north-west technical alcove beside the utility pole
   {
     id: 'generator',
     kind: 'generator',
     x: GENERATOR_POS.x,
     z: GENERATOR_POS.z,
-    width: 2.0,
-    depth: 1.5,
-    height: 1.8,
+    width: 1.46,
+    depth: 1.1,
+    height: 1.78,
     blocksCamera: false,
     collider: {
-      minX: GENERATOR_POS.x - 1.0,
-      maxX: GENERATOR_POS.x + 1.0,
-      minZ: GENERATOR_POS.z - 0.75,
-      maxZ: GENERATOR_POS.z + 0.75,
+      minX: GENERATOR_POS.x - 0.73,
+      maxX: GENERATOR_POS.x + 0.73,
+      minZ: GENERATOR_POS.z - 0.55,
+      maxZ: GENERATOR_POS.z + 0.55,
       label: 'generator',
     },
   },

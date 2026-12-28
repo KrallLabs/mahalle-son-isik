@@ -13,6 +13,7 @@ import {
   LOCKED_HOUSE_CENTER,
   PLAYER_SPAWN,
   resolveCameraObstruction,
+  ROUTE_NODE_DEFS,
   WALKABLE_ZONES,
   WORLD_COLLIDERS,
   WORLD_OBSTACLES,
@@ -128,4 +129,30 @@ test('resolveCameraObstruction_pullsCameraForwardWhenHouseBlocksView', () => {
 
   assert.ok(adjusted.z < desiredCam.z, `Camera should pull closer around house blocker: z=${adjusted.z}`);
   assert.ok(adjusted.y > desiredCam.y, `Camera should elevate when obstructed: y=${adjusted.y}`);
+});
+
+test('worldLayout_distributesThreeCableNodesAcrossDistinctZonesAndAllAreReachable', () => {
+  assert.equal(ROUTE_NODE_DEFS.length, 3);
+  assert.equal(getZoneAt(ROUTE_NODE_DEFS[0].x, ROUTE_NODE_DEFS[0].z, WALKABLE_ZONES).id, 'pier');
+  assert.equal(getZoneAt(ROUTE_NODE_DEFS[1].x, ROUTE_NODE_DEFS[1].z, WALKABLE_ZONES).id, 'house');
+  assert.equal(getZoneAt(ROUTE_NODE_DEFS[2].x, ROUTE_NODE_DEFS[2].z, WALKABLE_ZONES).id, 'street');
+
+  for (const node of ROUTE_NODE_DEFS) {
+    assert.ok(
+      canReach(PLAYER_SPAWN, { x: node.x, z: node.z }),
+      `Node ${node.id} (${node.label}) is unreachable from PLAYER_SPAWN`,
+    );
+  }
+
+  // Verify relocated sheltered generator does not overlap nearby barrels or courtyard fence
+  const gen = WORLD_OBSTACLES.find((o) => o.id === 'generator')!.collider;
+  for (const otherId of ['barrels_street_north', 'fence_courtyard_north', 'locked_house']) {
+    const other = WORLD_OBSTACLES.find((o) => o.id === otherId)!.collider;
+    const overlaps =
+      gen.minX < other.maxX &&
+      gen.maxX > other.minX &&
+      gen.minZ < other.maxZ &&
+      gen.maxZ > other.minZ;
+    assert.equal(overlaps, false, `Generator overlaps ${otherId}`);
+  }
 });

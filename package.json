@@ -9,13 +9,9 @@
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "test": "tsx --test tests/game/contracts.test.ts tests/game/world_expansion.test.ts tests/game/controls_and_camera.test.ts",
-    "build:android:web": "vite build",
-    "cap:sync:android": "cap sync android"
+    "test": "tsx --test tests/game/contracts.test.ts tests/game/world_expansion.test.ts tests/game/controls_and_camera.test.ts tests/game/generator_puzzle.test.ts tests/game/node_puzzles.test.ts tests/game/house_lighting.test.ts"
   },
   "dependencies": {
-    "@capacitor/android": "^9.2.1",
-    "@capacitor/core": "^9.2.1",
     "express": "^4.21.2",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
@@ -23,7 +19,6 @@
     "three": "^0.188.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^9.2.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.0",

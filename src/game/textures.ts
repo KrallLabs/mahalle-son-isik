@@ -11,6 +11,12 @@ export interface ProceduralTexturePack {
   lightPool: THREE.CanvasTexture;
   mistPuff: THREE.CanvasTexture;
   skyBackdrop: THREE.CanvasTexture;
+  repairMarkDecal: THREE.CanvasTexture;
+  chalkArrowDecal: THREE.CanvasTexture;
+  maintenanceSign: THREE.CanvasTexture;
+  windowCurtainMap: THREE.CanvasTexture;
+  windowSilhouetteAMap: THREE.CanvasTexture;
+  windowSilhouetteBMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -276,6 +282,177 @@ function makeSkyBackdrop(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeRepairMarkDecal(): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(55213);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle dark scorch / oil patch under the old repair spot
+  const scorch = ctx.createRadialGradient(size / 2, size / 2, 8, size / 2, size / 2, size * 0.44);
+  scorch.addColorStop(0, 'rgba(205, 165, 108, 0.55)');
+  scorch.addColorStop(0.55, 'rgba(130, 98, 62, 0.25)');
+  scorch.addColorStop(1, 'rgba(40, 32, 24, 0)');
+  ctx.fillStyle = scorch;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.44, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Weathered chalk ring segments (incomplete so it feels hand-drawn and faded)
+  ctx.strokeStyle = 'rgba(232, 206, 162, 0.85)';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.setLineDash([28, 16, 14, 22]);
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.31, 0.2, Math.PI * 2 - 0.15);
+  ctx.stroke();
+
+  ctx.setLineDash([12, 18]);
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.2, 0.6, Math.PI * 1.9);
+  ctx.stroke();
+
+  // Hand-scratched crosshairs
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(232, 206, 162, 0.6)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 16; i += 1) {
+    const a = rand() * Math.PI * 2;
+    const r0 = size * (0.28 + rand() * 0.12);
+    ctx.fillStyle = `rgba(215, 188, 140, ${0.25 + rand() * 0.35})`;
+    ctx.fillRect(size / 2 + Math.cos(a) * r0, size / 2 + Math.sin(a) * r0, 4, 4);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeChalkArrowDecal(): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(88412);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.strokeStyle = 'rgba(226, 202, 162, 0.78)';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([22, 14]);
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, size * 0.88);
+  ctx.lineTo(size * 0.5, size * 0.18);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(size * 0.28, size * 0.38);
+  ctx.lineTo(size * 0.5, size * 0.14);
+  ctx.lineTo(size * 0.72, size * 0.38);
+  ctx.stroke();
+
+  // Chalk dust speckles
+  for (let i = 0; i < 40; i += 1) {
+    ctx.fillStyle = `rgba(220, 198, 160, ${0.15 + rand() * 0.3})`;
+    ctx.fillRect(size * (0.25 + rand() * 0.5), size * (0.12 + rand() * 0.78), 3 + rand() * 3, 2 + rand() * 3);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeMaintenanceSignTexture(anisotropy: number): THREE.CanvasTexture {
+  const w = 320;
+  const h = 216;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1b2c36';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#b69458';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  // Subtle weathered coastal rust stains along edges
+  ctx.fillStyle = 'rgba(116, 68, 36, 0.28)';
+  ctx.fillRect(10, 10, 48, 22);
+  ctx.fillRect(w - 64, h - 30, 52, 20);
+
+  ctx.fillStyle = '#e5cf9e';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BAKIM ETİKETİ', w / 2, 38);
+
+  // Thin divider under heading
+  ctx.strokeStyle = 'rgba(158, 129, 80, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(28, 58);
+  ctx.lineTo(w - 28, 58);
+  ctx.stroke();
+
+  const rows: Array<{
+    y: number;
+    shape: 'triangle' | 'circle' | 'square';
+    color: string;
+    label: string;
+  }> = [
+    { y: 88, shape: 'triangle', color: '#4c96d8', label: 'Mavi' },
+    { y: 132, shape: 'circle', color: '#e6a32e', label: 'Kehribar' },
+    { y: 176, shape: 'square', color: '#49a870', label: 'Yeşil' },
+  ];
+
+  for (const row of rows) {
+    const sx = 72;
+    ctx.fillStyle = row.color;
+    ctx.strokeStyle = '#dce6ed';
+    ctx.lineWidth = 2;
+
+    if (row.shape === 'triangle') {
+      ctx.beginPath();
+      ctx.moveTo(sx, row.y - 13);
+      ctx.lineTo(sx - 14, row.y + 11);
+      ctx.lineTo(sx + 14, row.y + 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (row.shape === 'circle') {
+      ctx.beginPath();
+      ctx.arc(sx, row.y, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillRect(sx - 11, row.y - 11, 22, 22);
+      ctx.strokeRect(sx - 11, row.y - 11, 22, 22);
+    }
+
+    ctx.fillStyle = '#edf3f7';
+    ctx.font = 'bold 24px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(row.label, 118, row.y + 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createProceduralTextures(renderer: THREE.WebGLRenderer): ProceduralTexturePack {
   const anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
   const { cobbleMap, cobbleRoughness, cobbleBump } = makeWetCobbleTextures(anisotropy);
@@ -298,6 +475,12 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     'rgba(16, 36, 52, 0)',
   );
   const skyBackdrop = makeSkyBackdrop();
+  const repairMarkDecal = makeRepairMarkDecal();
+  const chalkArrowDecal = makeChalkArrowDecal();
+  const maintenanceSign = makeMaintenanceSignTexture(anisotropy);
+  const windowCurtainMap = makeWarmWindowTexture(anisotropy, 'curtain');
+  const windowSilhouetteAMap = makeWarmWindowTexture(anisotropy, 'lamp_plant');
+  const windowSilhouetteBMap = makeWarmWindowTexture(anisotropy, 'figure_hint');
 
   return {
     cobbleMap,
@@ -310,6 +493,12 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     lightPool,
     mistPuff,
     skyBackdrop,
+    repairMarkDecal,
+    chalkArrowDecal,
+    maintenanceSign,
+    windowCurtainMap,
+    windowSilhouetteAMap,
+    windowSilhouetteBMap,
     dispose: () => {
       cobbleMap.dispose();
       cobbleRoughness.dispose();
@@ -321,6 +510,114 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
       lightPool.dispose();
       mistPuff.dispose();
       skyBackdrop.dispose();
+      repairMarkDecal.dispose();
+      chalkArrowDecal.dispose();
+      maintenanceSign.dispose();
+      windowCurtainMap.dispose();
+      windowSilhouetteAMap.dispose();
+      windowSilhouetteBMap.dispose();
     },
   };
+}
+
+function makeWarmWindowTexture(
+  anisotropy: number,
+  variant: 'curtain' | 'lamp_plant' | 'figure_hint',
+): THREE.CanvasTexture {
+  const w = 160;
+  const h = 220;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Warm interior amber tungsten gradient (brighter toward center/top lamp)
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 10, w * 0.5, h * 0.5, h * 0.65);
+  bg.addColorStop(0, '#ffe3a3');
+  bg.addColorStop(0.45, '#f0ae4c');
+  bg.addColorStop(0.85, '#b66920');
+  bg.addColorStop(1, '#6f3a12');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle indoor silhouettes behind sheer curtains
+  ctx.fillStyle = 'rgba(54, 30, 14, 0.52)';
+  if (variant === 'lamp_plant') {
+    // Table lamp shade + potted windowsill plant
+    ctx.fillRect(w * 0.34, h * 0.42, w * 0.32, h * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(w * 0.3, h * 0.44);
+    ctx.lineTo(w * 0.7, h * 0.44);
+    ctx.lineTo(w * 0.62, h * 0.29);
+    ctx.lineTo(w * 0.38, h * 0.29);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(w * 0.48, h * 0.44, w * 0.04, h * 0.34);
+    ctx.fillRect(w * 0.22, h * 0.72, w * 0.14, h * 0.16);
+    ctx.beginPath();
+    ctx.ellipse(w * 0.29, h * 0.66, 18, 12, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (variant === 'figure_hint') {
+    // Soft distant domestic silhouette behind frosted lace (subtle head & shoulders)
+    ctx.fillStyle = 'rgba(48, 28, 14, 0.44)';
+    ctx.beginPath();
+    ctx.arc(w * 0.58, h * 0.46, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(w * 0.58, h * 0.76, 32, 46, 0, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(w * 0.34, h * 0.76, w * 0.48, h * 0.24);
+  } else {
+    // Warm bookshelf / quiet room horizon
+    ctx.fillStyle = 'rgba(66, 36, 16, 0.32)';
+    ctx.fillRect(w * 0.2, h * 0.68, w * 0.6, h * 0.32);
+    ctx.fillRect(w * 0.26, h * 0.56, w * 0.12, h * 0.12);
+    ctx.fillRect(w * 0.62, h * 0.52, w * 0.14, h * 0.16);
+  }
+
+  // Sheer pleated curtains draped down left & right edges
+  for (const side of ['left', 'right'] as const) {
+    const startX = side === 'left' ? 0 : w;
+    const dir = side === 'left' ? 1 : -1;
+    const curtainW = variant === 'curtain' ? w * 0.26 : w * 0.21;
+    const grad = ctx.createLinearGradient(startX, 0, startX + dir * curtainW, 0);
+    grad.addColorStop(0, 'rgba(72, 48, 28, 0.68)');
+    grad.addColorStop(0.65, 'rgba(130, 92, 52, 0.36)');
+    grad.addColorStop(1, 'rgba(170, 128, 76, 0.08)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(startX, 0);
+    ctx.lineTo(startX + dir * curtainW * 1.05, 0);
+    ctx.quadraticCurveTo(
+      startX + dir * curtainW * 0.62,
+      h * 0.55,
+      startX + dir * curtainW * 1.18,
+      h,
+    );
+    ctx.lineTo(startX, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // Soft vertical pleat lines
+    ctx.strokeStyle = 'rgba(42, 24, 12, 0.28)';
+    ctx.lineWidth = 2;
+    for (let p = 1; p <= 2; p += 1) {
+      const px = startX + dir * (curtainW * (0.28 * p));
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.quadraticCurveTo(px - dir * 5, h * 0.55, px + dir * 4, h);
+      ctx.stroke();
+    }
+  }
+
+  // Crisp wooden window cross mullions
+  ctx.fillStyle = '#2d2118';
+  ctx.fillRect(w * 0.5 - 3, 0, 6, h);
+  ctx.fillRect(0, h * 0.48 - 3, w, 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }

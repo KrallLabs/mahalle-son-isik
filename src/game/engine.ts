@@ -6,26 +6,30 @@ import {
   CoastalHouseRig,
   CoastalTreeRig,
   createBrokenFence,
-  createCableNodeMarker,
   createCoastalHouse,
   createCoastalTree,
   createCrateAndBarrelCluster,
   createExplorerCharacter,
+  createExposedCableStub,
   createFallenLeaves,
   createFallenPlanksCluster,
   createFishingBoat,
   createGenerator,
+  createHouseWallJunctionBox,
   createLockedHouse,
   createMistBanks,
   createPerimeterStoneWall,
   createPierBollard,
+  createPierJunctionBox,
   createPierLamp,
   createPierStructure,
+  createRoadsideAccessBox,
   createRopeOrNetPile,
   createRubbleCluster,
   createStreetLamp,
   createUtilityPole,
   ExplorerRig,
+  ExposedCableStubRig,
   FallenLeavesRig,
   GeneratorRig,
   LockedHouseRig,
@@ -34,7 +38,27 @@ import {
   StreetLampRig,
 } from './models';
 import {
-  advanceRouteProgress,
+  clueIdForNodeId,
+  GeneratorPuzzle,
+  PUZZLE_CLUE_DEFS,
+  TerminalPortId,
+} from './generatorPuzzle';
+import {
+  HouseId,
+  HouseLightingSequence,
+} from './houseLighting';
+import {
+  isRouteNodeId,
+  NodePuzzleController,
+  RouteNodeId,
+} from './nodePuzzles';
+import { PhysicalMemoryTrace } from './physicalMemoryTrace';
+import {
+  clearPuzzleRecord,
+  loadPuzzleRecord,
+  savePuzzleRecord,
+} from './puzzleStorage';
+import {
   applyCameraOrbitDelta,
   canActivateGenerator as checkCanActivateGenerator,
   clampCameraSensitivity,
@@ -79,6 +103,7 @@ import {
 export interface EngineCallbacks {
   onSnapshot: (snapshot: GameSnapshot) => void;
   onNodeDiscovered: (node: { seq: number; id: string; label: string }) => void;
+  onPuzzleEvent: (eventId: string, eventType: string, payload: Record<string, unknown>) => void;
   onLampLit: () => void;
 }
 
@@ -97,6 +122,10 @@ const _camTargetPos = new THREE.Vector3();
 const _camLookAt = new THREE.Vector3();
 const _currentLookAt = new THREE.Vector3();
 const _leafDummy = new THREE.Object3D();
+const _winDarkColor = new THREE.Color('#101d28');
+const _winWarmColor = new THREE.Color('#ffd894');
+const _winLerpColor = new THREE.Color();
+const BACKDROP_HOUSE_IDS: readonly HouseId[] = ['house_south', 'house_north', 'house_west'];
 
 function detectSoftwareGl(): boolean {
   const probeCanvas = document.createElement('canvas');
@@ -148,20 +177,22 @@ function createLanternCableMaterial(): THREE.ShaderMaterial {
         float dist = distance(vWorldPos, uLanternPos);
         float reveal = (1.0 - smoothstep(uRevealRadius * 0.28, uRevealRadius, dist)) * uLanternActive;
 
-        float shimmer = 0.72 + 0.28 * sin(vUv.x * 36.0 - uTime * 3.4);
-        vec3 lanternAmber = vec3(0.96, 0.62, 0.08);
-        vec3 lanternCore = vec3(1.0, 0.87, 0.48);
-        vec3 unpoweredColor = mix(lanternAmber, lanternCore, 0.45 * shimmer);
+        // Distinct Kehribar Sarı (amber) sheath with subtle dashed band pattern for color-blind clarity
+        float shimmer = 0.84 + 0.16 * sin(vUv.x * 24.0 - uTime * 2.0);
+        float dashBand = smoothstep(0.15, 0.55, sin(vUv.x * 160.0));
+        vec3 amberBase = vec3(0.86, 0.58, 0.14);
+        vec3 amberBand = vec3(0.96, 0.78, 0.36);
+        vec3 unpoweredColor = mix(amberBase * 0.72, amberBand, dashBand * 0.58 * shimmer);
 
         float distFromGen = 1.0 - vUv.x;
         float poweredMask = uPowerActive * (1.0 - smoothstep(uPowerProgress - 0.06, uPowerProgress + 0.02, distFromGen));
         float pulseHead = uPowerActive * exp(-pow((distFromGen - uPowerProgress) * 18.0, 2.0));
-        vec3 poweredColor = mix(lanternAmber, lanternCore, 0.55 + 0.3 * sin(vUv.x * 24.0 - uTime * 5.0));
+        vec3 poweredColor = mix(amberBase, amberBand, 0.55 + 0.25 * sin(vUv.x * 20.0 - uTime * 4.2));
 
-        vec3 finalColor = mix(unpoweredColor, poweredColor * 1.15, poweredMask);
-        finalColor += lanternCore * pulseHead * 1.25;
+        vec3 finalColor = mix(unpoweredColor, poweredColor * 1.1, poweredMask);
+        finalColor += amberBand * pulseHead * 1.1;
 
-        float alpha = max(reveal * 0.96, poweredMask);
+        float alpha = max(reveal * 0.82, poweredMask * 0.92);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(finalColor, alpha);
       }
@@ -247,6 +278,24 @@ export class CoastalStreetEngine {
   private readonly floatingBoats: Array<{ mesh: THREE.Group; baseY: number; phase: number }> = [];
   private readonly mainCableMat: THREE.ShaderMaterial;
   private readonly feedCableMat: THREE.ShaderMaterial;
+  private readonly stubItems: Array<{
+    stage: number; // 1 = leg1 (after node1), 2 = leg2 (after node2), 3 = leg3 (after node3), 4 = generator feed
+    orderInStage: number;
+    pos: THREE.Vector3;
+    mat: THREE.MeshStandardMaterial;
+    glowLevel: number;
+    rig: ExposedCableStubRig;
+  }> = [];
+  private stageUnlockedAt: [number | null, number | null, number | null, number | null] = [
+    null,
+    null,
+    null,
+    null,
+  ];
+  private readonly memoryTrace: PhysicalMemoryTrace;
+  private readonly puzzle = new GeneratorPuzzle();
+  private readonly nodePuzzles = new NodePuzzleController();
+  private readonly houseLighting = new HouseLightingSequence();
   private readonly routeNodes: InternalRouteNode[] = [];
   private readonly seaUniforms = { uTime: { value: 0 } };
   private readonly rainMotes: THREE.Points;
@@ -257,6 +306,10 @@ export class CoastalStreetEngine {
   private phase: GamePhase = 'title';
   private characterGender: CharacterGender = 'male';
   private completionDismissed = false;
+  private terminalPanelOpen = false;
+  private nearNodeId: RouteNodeId | null = null;
+  private openNodeId: RouteNodeId | null = null;
+  private sparkFlash = 0;
   private cameraYaw = 0;
   private cameraPitch = DEFAULT_CAMERA_PITCH;
   private cameraSensitivity = DEFAULT_CAMERA_SENSITIVITY;
@@ -361,7 +414,12 @@ export class CoastalStreetEngine {
     }
 
     this.buildCableRoute();
+    this.memoryTrace = new PhysicalMemoryTrace(this.textures);
+    this.scene.add(this.memoryTrace.root);
     this.rainMotes = this.buildMistParticles();
+
+    // Hydrate saved puzzle progress so generator state & street lights stay consistent across reloads
+    this.hydrateSavedPuzzleState();
 
     this.camera.position.set(2.2, 4.4, 18.2);
     _currentLookAt.set(-1.2, 1.35, 5.2);
@@ -517,13 +575,14 @@ export class CoastalStreetEngine {
     }
 
     // Backdrop neighboring houses outside the walkable courtyard (framing skyline)
+    // Index order maps to BACKDROP_HOUSE_IDS: house_south, house_north, house_west
     const backdropConfigs: Array<[number, number, number, number, number, string, boolean]> = [
-      [-11.2, 11.6, 6.2, 7.2, 5.2, '#627885', false],
+      [-11.2, 11.6, 6.2, 7.2, 5.2, '#627885', true],
       [-11.6, -20.6, 6.4, 6.6, 5.0, '#5a6f7c', true],
       [-23.2, -4.6, 6.6, 8.2, 6.0, '#566c7a', false],
     ];
-    for (const [x, z, w, d, h, tint, warmWin] of backdropConfigs) {
-      const houseRig = createCoastalHouse(w, d, h, tint, this.textures, warmWin);
+    for (const [x, z, w, d, h, tint, withSpill] of backdropConfigs) {
+      const houseRig = createCoastalHouse(w, d, h, tint, this.textures, false, withSpill);
       houseRig.root.position.set(x, 0, z);
       this.scene.add(houseRig.root);
       this.backdropHouses.push(houseRig);
@@ -617,7 +676,8 @@ export class CoastalStreetEngine {
     addSagLine(new THREE.Vector3(-5.2, 5.75, 11.4), new THREE.Vector3(-5.2, 5.75, -1.2), 0.7);
     addSagLine(new THREE.Vector3(-5.2, 5.75, -1.2), new THREE.Vector3(-5.2, 5.75, -15.4), 0.75);
     addSagLine(new THREE.Vector3(-5.2, 5.75, -1.2), new THREE.Vector3(-9.4, 3.8, -4.1), 0.65);
-    addSagLine(new THREE.Vector3(-1.55, 1.85, -14.2), new THREE.Vector3(5.2, 3.4, -9.25), 0.85);
+    addSagLine(new THREE.Vector3(-5.2, 5.75, -15.4), new THREE.Vector3(GENERATOR_POS.x, 1.9, GENERATOR_POS.z - 0.02), 0.25);
+    addSagLine(new THREE.Vector3(-5.2, 5.75, -15.4), new THREE.Vector3(5.2, 4.1, -9.25), 0.72);
   }
 
   private buildNaturalObstacles(): void {
@@ -688,32 +748,101 @@ export class CoastalStreetEngine {
     const p2 = new THREE.Vector3(ROUTE_NODE_DEFS[1].x, 0.08, ROUTE_NODE_DEFS[1].z);
     const p3 = new THREE.Vector3(ROUTE_NODE_DEFS[2].x, 0.08, ROUTE_NODE_DEFS[2].z);
 
+    // Single connected cable path: İskele -> East of fallen planks -> Ev Duvarı -> Yol Kenarı -> Sheltered Generator
     const mainCurve = new THREE.CatmullRomCurve3([
       p1,
-      new THREE.Vector3(0.1, 0.08, 3.6),
-      new THREE.Vector3(2.9, 0.08, 1.0),
+      new THREE.Vector3(7.2, 0.08, -8.35),
+      new THREE.Vector3(4.8, 0.08, -7.8),
+      new THREE.Vector3(1.8, 0.08, -4.8),
+      new THREE.Vector3(0.8, 0.08, -1.6),
+      new THREE.Vector3(-1.6, 0.08, 0.3),
+      new THREE.Vector3(-5.8, 0.08, 0.1),
+      new THREE.Vector3(-8.8, 0.08, -0.3),
       p2,
-      new THREE.Vector3(3.2, 0.08, -6.4),
-      new THREE.Vector3(0.8, 0.08, -10.8),
+      new THREE.Vector3(-8.4, 0.08, -1.1),
+      new THREE.Vector3(-6.9, 0.08, -4.6),
+      new THREE.Vector3(-5.8, 0.08, -6.5),
       p3,
-      new THREE.Vector3(GENERATOR_POS.x + 0.62, 0.08, GENERATOR_POS.z + 0.25),
+      new THREE.Vector3(-3.4, 0.08, -11.6),
+      new THREE.Vector3(GENERATOR_POS.x + 0.65, 0.08, GENERATOR_POS.z + 0.28),
     ]);
 
-    const mainTube = new THREE.TubeGeometry(mainCurve, 96, 0.085, 8, false);
-    this.scene.add(new THREE.Mesh(mainTube, this.mainCableMat));
+    // Continuous buried cables remain hidden; only protruding surface loops emerge & glow per solved node!
+    const mainTube = new THREE.TubeGeometry(mainCurve, 128, 0.085, 8, false);
+    const mainTubeMesh = new THREE.Mesh(mainTube, this.mainCableMat);
+    mainTubeMesh.visible = false;
+    this.scene.add(mainTubeMesh);
 
     const feedCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(GENERATOR_POS.x + 0.68, 0.09, GENERATOR_POS.z - 0.15),
-      new THREE.Vector3(0.6, 0.08, -15.3),
+      new THREE.Vector3(GENERATOR_POS.x + 0.68, 0.09, GENERATOR_POS.z - 0.05),
+      new THREE.Vector3(-0.4, 0.08, -15.75),
       new THREE.Vector3(HERO_STREETLAMP_POS.x, 0.08, HERO_STREETLAMP_POS.z),
     ]);
     const feedTube = new THREE.TubeGeometry(feedCurve, 28, 0.075, 8, false);
-    this.scene.add(new THREE.Mesh(feedTube, this.feedCableMat));
+    const feedTubeMesh = new THREE.Mesh(feedTube, this.feedCableMat);
+    feedTubeMesh.visible = false;
+    this.scene.add(feedTubeMesh);
+
+    const addStubAt = (
+      curve: THREE.CatmullRomCurve3,
+      uCenter: number,
+      halfSpan: number,
+      stage: number,
+      orderInStage: number,
+      archHeight = 0.24,
+    ) => {
+      const u0 = Math.max(0.008, uCenter - halfSpan);
+      const u1 = Math.min(0.992, uCenter + halfSpan);
+      const sPt = curve.getPointAt(u0);
+      const ePt = curve.getPointAt(u1);
+      const midPt = curve.getPointAt(uCenter);
+      const mat = new THREE.MeshStandardMaterial({
+        color: '#222f3a',
+        emissive: '#000000',
+        emissiveIntensity: 0,
+        roughness: 0.68,
+        metalness: 0.32,
+      });
+      const rig = createExposedCableStub(sPt, ePt, mat, archHeight);
+      this.scene.add(rig.group);
+      this.stubItems.push({ stage, orderInStage, pos: midPt, mat, glowLevel: 0, rig });
+    };
+
+    // Stage 1 (unlocked sequentially after İskele Bağlantısı): pier -> street -> courtyard entry
+    [0.04, 0.11, 0.19, 0.28, 0.37, 0.47].forEach((u, idx) => {
+      addStubAt(mainCurve, u, 0.02, 1, idx, 0.24);
+    });
+    // Stage 2 (unlocked sequentially after Ev Duvarı): courtyard corner -> west curb heading north
+    [0.6, 0.67, 0.74, 0.8].forEach((u, idx) => {
+      addStubAt(mainCurve, u, 0.018, 2, idx, 0.23);
+    });
+    // Stage 3 (unlocked sequentially after Yol Kenarı): straight north into sheltered generator bay
+    [0.885, 0.925, 0.968].forEach((u, idx) => {
+      addStubAt(mainCurve, u, 0.014, 3, idx, 0.24);
+    });
+    // Stage 4 (unlocked sequentially once generator starts): generator -> hero street lamp feed
+    [0.22, 0.5, 0.76].forEach((u, idx) => {
+      addStubAt(feedCurve, u, 0.06, 4, idx, 0.22);
+    });
 
     for (const def of ROUTE_NODE_DEFS) {
-      const marker = createCableNodeMarker();
+      let marker: CableNodeMarkerRig;
       const pos = new THREE.Vector3(def.x, 0.08, def.z);
-      marker.root.position.set(def.x + (def.seq === 1 ? 0.55 : -0.55), 0, def.z);
+
+      if (def.seq === 0) {
+        // Node 1 — İskele: timber-mounted marine box on north pier edge facing deck
+        marker = createPierJunctionBox(this.textures);
+        marker.root.position.set(def.x, 0, -9.35);
+      } else if (def.seq === 1) {
+        // Node 2 — Ev Duvarı: wall-mounted junction box & color↔shape legend flush on south house wall
+        marker = createHouseWallJunctionBox(this.textures);
+        marker.root.position.set(def.x, 0, -1.8);
+      } else {
+        // Node 3 — Yol Kenarı: low recessed ground inspection hatch beside west street curb
+        marker = createRoadsideAccessBox();
+        marker.root.position.set(def.x, 0, def.z);
+      }
+
       this.scene.add(marker.root);
 
       this.routeNodes.push({
@@ -798,8 +927,33 @@ export class CoastalStreetEngine {
     this.keysPressed.add(e.code);
 
     if (e.code === 'KeyE' || e.code === 'Enter') {
-      if (this.phase === 'playing' && this.canActivateGen && !this.generatorStarted) {
-        this.activateGenerator();
+      if (this.phase === 'playing') {
+        if (this.openNodeId) {
+          return;
+        }
+        if (this.nearNodeId) {
+          const nextNode = this.getNextUndiscoveredNode();
+          const target = this.routeNodes.find((n) => n.id === this.nearNodeId);
+          if (target && !target.discovered && nextNode && nextNode.id === target.id) {
+            this.openNodePuzzle(this.nearNodeId);
+            return;
+          }
+        }
+        if (this.nearGenerator && !this.generatorStarted) {
+          if (this.puzzle.canStartGeneratorNow()) {
+            this.activateGenerator();
+          } else {
+            this.toggleTerminalPanel(true);
+          }
+        }
+      }
+    }
+    if (e.code === 'Escape') {
+      if (this.openNodeId) {
+        this.closeNodePuzzle();
+      } else if (this.terminalPanelOpen) {
+        this.terminalPanelOpen = false;
+        this.emitSnapshot(true);
       }
     }
     if (e.code === 'KeyF' && this.phase === 'playing') {
@@ -843,9 +997,146 @@ export class CoastalStreetEngine {
   public startGame(): void {
     this.audio.unlock();
     if (this.phase === 'title') {
-      this.phase = 'playing';
+      this.phase = this.lampLit ? 'completed' : this.generatorStarted ? 'powered' : 'playing';
+      if (this.lampLit) {
+        this.completionDismissed = true;
+      }
       this.clock.getDelta();
       this.emitSnapshot(true);
+    }
+  }
+
+  private persistPuzzleState(): void {
+    savePuzzleRecord({
+      version: 2,
+      savedAtMs: Date.now(),
+      puzzle: this.puzzle.getState(),
+      discoveredNodeIds: this.routeNodes.filter((n) => n.discovered).map((n) => n.id),
+      streetLit: this.lampLit,
+    });
+  }
+
+  private hydrateSavedPuzzleState(): void {
+    const saved = loadPuzzleRecord();
+    if (!saved) return;
+
+    this.puzzle.hydrateFrom(saved.puzzle);
+    this.nodePuzzles.hydrateSolvedNodeIds(saved.discoveredNodeIds);
+    const idSet = new Set(saved.discoveredNodeIds);
+    for (const node of this.routeNodes) {
+      if (idSet.has(node.id)) {
+        node.discovered = true;
+        node.marker.slitMat.emissiveIntensity = 2.4;
+        this.stageUnlockedAt[node.seq] = -10;
+        for (const stub of this.stubItems) {
+          if (stub.stage === node.seq + 1) stub.glowLevel = 1;
+        }
+      }
+    }
+
+    const state = this.puzzle.getState();
+    if (state.repairedPort === 'B') {
+      this.generator.jumperWire.visible = true;
+      this.generator.portBMat.emissiveIntensity = 1.6;
+    }
+
+    if (state.generatorStarted) {
+      this.generatorStarted = true;
+      this.powerProgress = 1;
+      this.feedProgress = 1;
+      this.stageUnlockedAt[3] = -10;
+      for (const stub of this.stubItems) {
+        if (stub.stage === 4) stub.glowLevel = 1;
+      }
+      this.mainCableMat.uniforms.uPowerActive.value = 1;
+      this.mainCableMat.uniforms.uPowerProgress.value = 1;
+      this.feedCableMat.uniforms.uFeedProgress.value = 1;
+      this.generator.lever.rotation.x = 0.55;
+      this.generator.pilotMat.emissiveIntensity = 2.8;
+      this.generator.beaconLight.intensity = 4.5;
+    }
+
+    if (saved.streetLit || state.streetLit) {
+      this.lampLit = true;
+      this.houseLighting.hydrateLit();
+      this.houseLit = true;
+      this.pierLit = false;
+      this.lampCallbackFired = true;
+      for (const [idx, lamp] of [this.heroStreetLamp, ...this.secondaryStreetLamps].entries()) {
+        const scale = idx === 0 ? 1 : 0.78;
+        lamp.bulbMat.emissiveIntensity = 4.2 * scale;
+        lamp.glassMat.emissiveIntensity = 1.45 * scale;
+        if (lamp.lampLight) lamp.lampLight.intensity = 52;
+        lamp.coneMat.opacity = 0.1 * scale;
+        lamp.groundPoolMat.opacity = 0.6 * scale;
+      }
+      this.applyHouseLightingFrames(0);
+    }
+  }
+
+  private applyHouseLightingFrames(elapsed: number): void {
+    const windowCounts: Record<HouseId, number> = {
+      locked_house: this.lockedHouse.windowMats.length,
+      house_south: this.backdropHouses[0]?.windowMats.length ?? 4,
+      house_north: this.backdropHouses[1]?.windowMats.length ?? 4,
+      house_west: this.backdropHouses[2]?.windowMats.length ?? 4,
+    };
+    const frames = this.houseLighting.evaluate(elapsed, windowCounts);
+
+    const applyToHouse = (
+      windowMats: THREE.MeshStandardMaterial[],
+      silhouetteMovers: LockedHouseRig['silhouetteMovers'],
+      frameLevel: number,
+      frameIntensity: number,
+      windowLevels: number[],
+    ) => {
+      for (let i = 0; i < windowMats.length; i += 1) {
+        const wMat = windowMats[i];
+        const wFactor = windowLevels[i] ?? frameLevel;
+        _winLerpColor.copy(_winDarkColor).lerp(_winWarmColor, wFactor);
+        wMat.color.copy(_winLerpColor);
+        wMat.emissiveIntensity = frameLevel > 0.001 ? wFactor * frameIntensity : 0;
+      }
+      for (const m of silhouetteMovers) {
+        const drift = frameLevel > 0.12 ? Math.sin(elapsed * 0.72 + m.phase) * m.amp * frameLevel : 0;
+        if (m.axis === 'x') {
+          m.mesh.position.x = m.baseX + drift;
+        } else {
+          m.mesh.position.z = m.baseZ + drift;
+        }
+      }
+    };
+
+    for (const frame of frames) {
+      if (frame.id === 'locked_house') {
+        applyToHouse(
+          this.lockedHouse.windowMats,
+          this.lockedHouse.silhouetteMovers,
+          frame.level,
+          frame.intensity,
+          frame.windowLevels,
+        );
+        this.lockedHouse.porchBulbMat.emissiveIntensity = frame.level * 2.8;
+        this.lockedHouse.porchLight.intensity = frame.level * 26;
+        this.lockedHouse.porchPoolMat.opacity = frame.level * 0.52;
+      } else {
+        const idx = BACKDROP_HOUSE_IDS.indexOf(frame.id);
+        const house = idx >= 0 ? this.backdropHouses[idx] : undefined;
+        if (!house) continue;
+        applyToHouse(
+          house.windowMats,
+          house.silhouetteMovers,
+          frame.level,
+          frame.intensity,
+          frame.windowLevels,
+        );
+        if (house.groundPoolMat) {
+          house.groundPoolMat.opacity = frame.level * 0.36;
+        }
+        if (house.ambientLight) {
+          house.ambientLight.intensity = frame.level * 16;
+        }
+      }
     }
   }
 
@@ -859,6 +1150,15 @@ export class CoastalStreetEngine {
     this.cameraYaw = 0;
     this.cameraPitch = DEFAULT_CAMERA_PITCH;
     this.completionDismissed = false;
+    this.terminalPanelOpen = false;
+    this.nearNodeId = null;
+    this.openNodeId = null;
+    this.sparkFlash = 0;
+    this.puzzle.reset();
+    this.nodePuzzles.reset();
+    this.houseLighting.reset();
+    this.stageUnlockedAt = [null, null, null, null];
+    clearPuzzleRecord();
     this.walkCycle = 0;
     this.footstepAccum = 0;
     this.lanternOn = true;
@@ -883,6 +1183,9 @@ export class CoastalStreetEngine {
     this.generator.lever.rotation.x = -0.45;
     this.generator.pilotMat.emissiveIntensity = 0.35;
     this.generator.beaconLight.intensity = 1.2;
+    this.generator.jumperWire.visible = false;
+    this.generator.portBMat.emissiveIntensity = 0.08;
+    this.generator.sparkLight.intensity = 0;
 
     for (const lamp of [this.heroStreetLamp, ...this.secondaryStreetLamps]) {
       lamp.bulbMat.emissiveIntensity = 0;
@@ -892,8 +1195,10 @@ export class CoastalStreetEngine {
       lamp.groundPoolMat.opacity = 0;
     }
 
-    this.lockedHouse.winMat.color.set('#13222e');
-    this.lockedHouse.winMat.emissiveIntensity = 0;
+    for (const wMat of this.lockedHouse.windowMats) {
+      wMat.color.set('#13222e');
+      wMat.emissiveIntensity = 0;
+    }
     this.lockedHouse.porchBulbMat.emissiveIntensity = 0;
     this.lockedHouse.porchLight.intensity = 0;
     this.lockedHouse.porchPoolMat.opacity = 0;
@@ -906,15 +1211,12 @@ export class CoastalStreetEngine {
     }
 
     for (const house of this.backdropHouses) {
-      if (house.initiallyWarm) {
-        house.winMat.color.set('#f2c172');
-        house.winMat.emissive.set('#b46918');
-        house.winMat.emissiveIntensity = 0.55;
-      } else {
-        house.winMat.color.set('#101d28');
-        house.winMat.emissive.set('#000000');
-        house.winMat.emissiveIntensity = 0;
+      for (const wMat of house.windowMats) {
+        wMat.color.set('#101d28');
+        wMat.emissiveIntensity = 0;
       }
+      if (house.groundPoolMat) house.groundPoolMat.opacity = 0;
+      if (house.ambientLight) house.ambientLight.intensity = 0;
     }
 
     this.mainCableMat.uniforms.uPowerActive.value = 0;
@@ -922,6 +1224,14 @@ export class CoastalStreetEngine {
     this.mainCableMat.uniforms.uLanternActive.value = 1;
     this.feedCableMat.uniforms.uFeedProgress.value = 0;
     this.feedCableMat.uniforms.uLanternActive.value = 1;
+
+    for (const stub of this.stubItems) {
+      stub.glowLevel = 0;
+      stub.mat.color.set('#222f3a');
+      stub.mat.emissive.set('#000000');
+      stub.mat.emissiveIntensity = 0;
+      stub.rig.haloMat.opacity = 0;
+    }
 
     for (const node of this.routeNodes) {
       node.discovered = false;
@@ -1029,6 +1339,190 @@ export class CoastalStreetEngine {
     this.emitSnapshot(true);
   }
 
+  public toggleTerminalPanel(forceOpen?: boolean): void {
+    this.audio.unlock();
+    if (this.generatorStarted || this.phase !== 'playing') {
+      this.terminalPanelOpen = false;
+      this.emitSnapshot(true);
+      return;
+    }
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !this.terminalPanelOpen;
+    if (next && this.nearGenerator) {
+      this.openNodeId = null;
+      this.puzzle.markGeneratorDiscovered();
+      this.persistPuzzleState();
+    }
+    this.terminalPanelOpen = next && this.nearGenerator;
+    this.emitSnapshot(true);
+  }
+
+  public openNodePuzzle(nodeId?: RouteNodeId): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.generatorStarted) return;
+    const candidate = nodeId ?? this.nearNodeId;
+    if (!candidate) return;
+    const node = this.routeNodes.find((n) => n.id === candidate);
+    if (!node || node.discovered) return;
+    const nextNode = this.getNextUndiscoveredNode();
+    if (!nextNode || nextNode.id !== node.id) return;
+
+    this.terminalPanelOpen = false;
+    this.openNodeId = candidate;
+    this.emitSnapshot(true);
+  }
+
+  public closeNodePuzzle(): void {
+    if (!this.openNodeId) return;
+    this.openNodeId = null;
+    this.emitSnapshot(true);
+  }
+
+  private completeRouteNode(nodeId: RouteNodeId): void {
+    const node = this.routeNodes.find((n) => n.id === nodeId);
+    if (!node || node.discovered) return;
+    const nextNode = this.getNextUndiscoveredNode();
+    if (!nextNode || nextNode.id !== node.id) return;
+
+    node.discovered = true;
+    node.marker.slitMat.emissiveIntensity = 2.4;
+    // Start sequential amber cable stub wave from this node toward the next node!
+    this.stageUnlockedAt[node.seq] = this.clock.getElapsedTime();
+
+    const clueId = clueIdForNodeId(node.id);
+    if (clueId) {
+      this.puzzle.discoverClue(clueId);
+    }
+    // Newly exposed amber cable stub lights up beside the player, revealing Kehribar Sarı naturally
+    if (this.lanternOn && this.lightEnergy > 0) {
+      this.puzzle.markTracesRevealed();
+    }
+
+    this.persistPuzzleState();
+    this.audio.playRelayConnect();
+    this.audio.playNodeDiscovery(node.seq);
+    this.callbacks.onNodeDiscovered({
+      seq: node.seq,
+      id: node.id,
+      label: node.label,
+    });
+    this.callbacks.onPuzzleEvent(`node_puzzle_solved_${node.id}`, 'node_puzzle_solved', {
+      nodeId: node.id,
+      seq: node.seq,
+    });
+    this.emitSnapshot(true);
+  }
+
+  public rotatePierTile(index: number): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.openNodeId !== 'node_1_start') return;
+    const res = this.nodePuzzles.rotatePierTile(index);
+    if (!res.changed) return;
+    this.audio.playFootstep();
+    if (res.newlySolved) {
+      this.completeRouteNode('node_1_start');
+      return;
+    }
+    this.emitSnapshot(true);
+  }
+
+  public wipeHouseSaltPatch(index: number): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.openNodeId !== 'node_2_detour') return;
+    const res = this.nodePuzzles.wipeHouseSaltPatch(index);
+    if (!res.changed) return;
+    this.audio.playTraceRevealSoft();
+    if (res.newlySolved) {
+      this.completeRouteNode('node_2_detour');
+      return;
+    }
+    this.emitSnapshot(true);
+  }
+
+  public toggleHouseLoadSwitch(index: number): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.openNodeId !== 'node_2_detour') return;
+    const res = this.nodePuzzles.toggleHouseLoadSwitch(index);
+    if (!res.changed) return;
+    this.audio.playFootstep();
+    if (res.newlySolved) {
+      this.completeRouteNode('node_2_detour');
+      return;
+    }
+    this.emitSnapshot(true);
+  }
+
+  public toggleRoadsideRelay(index: number): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.openNodeId !== 'node_3_generator') return;
+    const res = this.nodePuzzles.toggleRoadsideRelay(index);
+    if (!res.changed) return;
+    this.audio.playFootstep();
+    if (res.newlySolved) {
+      this.completeRouteNode('node_3_generator');
+      return;
+    }
+    this.emitSnapshot(true);
+  }
+
+  public resetRoadsideRelay(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || this.openNodeId !== 'node_3_generator') return;
+    if (this.nodePuzzles.resetRoadsideRelay()) {
+      this.audio.playGeneratorFailClunk();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public tryStartGenerator(): void {
+    this.audio.unlock();
+    if (this.generatorStarted || this.phase !== 'playing' || !this.nearGenerator) return;
+
+    if (this.puzzle.canStartGeneratorNow()) {
+      this.activateGenerator();
+      return;
+    }
+
+    const res = this.puzzle.recordBrokenStartAttempt();
+    this.audio.playGeneratorFailClunk();
+    this.sparkFlash = 0.65;
+    this.persistPuzzleState();
+    this.callbacks.onPuzzleEvent(
+      `broken_start_${Date.now()}`,
+      'generator_start_failed',
+      { phase: this.puzzle.getPhase(), feedback: res.feedback },
+    );
+    this.emitSnapshot(true);
+  }
+
+  public selectTerminalPort(portId: TerminalPortId): void {
+    this.audio.unlock();
+    if (this.generatorStarted || this.phase !== 'playing' || !this.nearGenerator) return;
+
+    const result = this.puzzle.attemptConnectPort(portId);
+    if (result.repaired && result.accepted) {
+      this.audio.playRelayConnect();
+      this.generator.jumperWire.visible = true;
+      this.generator.portBMat.emissiveIntensity = 1.6;
+      this.sparkFlash = 0.45;
+      this.persistPuzzleState();
+      this.callbacks.onPuzzleEvent(
+        `port_repaired_${portId}`,
+        'connection_repaired',
+        { port: portId, phase: this.puzzle.getPhase() },
+      );
+    } else if (result.isError) {
+      this.audio.playSparkError();
+      this.sparkFlash = 1.0;
+      this.persistPuzzleState();
+      this.callbacks.onPuzzleEvent(
+        `port_error_${portId}_${this.puzzle.getState().wrongAttempts}`,
+        'connection_attempt',
+        { port: portId, accepted: false, wrongAttempts: this.puzzle.getState().wrongAttempts },
+      );
+    }
+    this.emitSnapshot(true);
+  }
+
   public activateGenerator(): void {
     if (this.generatorStarted || this.phase !== 'playing') return;
 
@@ -1039,16 +1533,27 @@ export class CoastalStreetEngine {
       this.generatorStarted,
       GENERATOR_INTERACT_DIST,
     );
-    if (!allowed) return;
+    if (!allowed || !this.puzzle.canStartGeneratorNow()) {
+      this.tryStartGenerator();
+      return;
+    }
 
     this.audio.unlock();
+    this.puzzle.startGenerator();
+    this.terminalPanelOpen = false;
     this.generatorStarted = true;
     this.canActivateGen = false;
     this.phase = 'powered';
     this.powerProgress = 0;
     this.feedProgress = 0;
+    this.stageUnlockedAt[3] = this.clock.getElapsedTime();
     this.mainCableMat.uniforms.uPowerActive.value = 1;
     this.audio.playGeneratorStart();
+    this.persistPuzzleState();
+    this.callbacks.onPuzzleEvent('generator_started', 'generator_started', {
+      repairedPort: 'B',
+      zoneLit: 'street',
+    });
 
     this.emitSnapshot(true);
   }
@@ -1077,49 +1582,69 @@ export class CoastalStreetEngine {
     return null;
   }
 
+  private getNearClueInfo(): { label: string; detail: string } | null {
+    if (this.phase !== 'playing') return null;
+    for (const node of this.routeNodes) {
+      const dist = _vecA.copy(this.playerPos).setY(0).distanceTo(_vecB.copy(node.pos).setY(0));
+      if (dist <= NODE_INTERACT_RADIUS + 0.65) {
+        const clueId = clueIdForNodeId(node.id);
+        const def = PUZZLE_CLUE_DEFS.find((c) => c.id === clueId);
+        if (def) {
+          return { label: def.label, detail: def.detailText };
+        }
+      }
+    }
+    return null;
+  }
+
   private computeHintText(): string {
+    const puzzleState = this.puzzle.getState();
     if (this.phase === 'title') {
       return 'Sahil sokağını, kilitli evin çevresini ve iskeleyi keşfedin; jeneratörü çalıştırın.';
     }
     if (this.phase === 'completed') {
-      return 'Sokak lambaları, kilitli ev ve iskele yeniden aydınlandı. Çevreyi dolaşabilirsiniz.';
+      return this.houseLit
+        ? 'Sahil sokağı ve evler yeniden aydınlandı. İskele hâlâ karanlıkta.'
+        : 'Sahil sokağı aydınlandı; elektrik evlere ulaşıyor...';
     }
     if (this.phase === 'powered') {
-      return 'Enerji sokak, kilitli ev ve iskele hatlarına ulaşıyor...';
+      return 'Enerji onarılan sokak hattına ulaşıyor...';
     }
-    if (this.canActivateGen) {
-      return 'Tüm kablo noktaları bağlandı. Jeneratörü çalıştırmak için düğmeye dokunun.';
+    if (puzzleState.repairedPort === 'B' && this.nearGenerator) {
+      return 'Daire ucu bağlandı. Jeneratörü çalıştırmak için kolu çekin.';
     }
-    const nextNode = this.getNextUndiscoveredNode();
-    if (this.nearGenerator && nextNode) {
-      return `Jeneratör hazır değil: önce ${nextNode.seq + 1}. nokta (${nextNode.label}) keşfedilmeli.`;
+    if (this.nearGenerator && puzzleState.lastFeedback) {
+      return puzzleState.lastFeedback;
     }
     if (!this.lanternOn) {
       return this.lightEnergy < 15
         ? 'Fener dinlenerek doluyor. Hazır olduğunda tekrar açabilirsiniz.'
-        : 'Fener kapalı: enerji doluyor. Kabloları görmek için feneri açın.';
+        : 'Fener kapalı: enerji doluyor. Eski kablo izini görmek için feneri açın.';
     }
     const zone = getZoneAt(this.playerPos.x, this.playerPos.z, WALKABLE_ZONES);
-    if (zone.id === 'house') {
-      return 'Kilitli evin kapısı kapalı. Çevresinden dolaşıp sokağa dönebilirsiniz.';
-    }
-    if (zone.id === 'pier') {
-      return 'İskeledesiniz. Jeneratör çalışınca buradaki lambalar denizi aydınlatacak.';
-    }
     if (this.nearBarrier) {
-      return 'Devrilmiş tahtalar sol yolu daraltıyor. Sağdaki geniş geçişten kablo izini sürün.';
+      return 'Devrilmiş tahtalar sol yolu daraltıyor. Sağdaki geçişten ilerleyebilirsiniz.';
+    }
+    if (puzzleState.phase === 'CLUES_UNDERSTOOD') {
+      return 'Üç nokta ve fener izi tamam. Jeneratördeki panelden doğru şekli seçin.';
     }
     const discovered = this.routeNodes.filter((n) => n.discovered).length;
     if (discovered === 0) {
-      return 'Hafif parlayan ilk kablo noktasını bulup yakınına ilerleyin.';
+      return zone.id === 'pier'
+        ? 'İskeledeki deniz bağlantı kutusuna yaklaşıp kablo köprüsü bulmacasını çözün.'
+        : 'İlk nokta iskelede. Gizli hattı uyandırmak için iskeledeki kutuya gidin.';
     }
     if (discovered === 1) {
-      return 'Kablo izini takip ederek ikinci noktaya ulaşın. Batıda kilitli ev, doğuda iskele var.';
+      return zone.id === 'house'
+        ? 'Ev duvarındaki tuz tabakasını silin ve yük dengesini 3 değerine getirin.'
+        : 'Dışarı taşan kehribar kablo parçalarını izleyip ev duvarındaki kutuya ulaşın.';
     }
     if (discovered === 2) {
-      return 'Üçüncü nokta jeneratör girişinin yanında. Önce onu keşfedin.';
+      return 'Parlayan kablo uçlarını izleyip yol kenarı kutusundaki bağlı röleleri açın.';
     }
-    return 'Tüm noktalar tamamlandı. Jeneratöre yaklaşın.';
+    return puzzleState.tracesRevealed
+      ? 'Tüm hat açıldı! Parlayan kablo uçları jeneratöre gidiyor; paneli ev etiketiyle eşleştirin.'
+      : 'Eski kablo rengini görmek için Anı Feneri ile parlayan kablo uçlarına yaklaşın.';
   }
 
   private emitSnapshot(force: boolean): void {
@@ -1134,6 +1659,24 @@ export class CoastalStreetEngine {
     const zone = getZoneAt(this.playerPos.x, this.playerPos.z, WALKABLE_ZONES);
     const hintText = this.computeHintText();
     const roundedEnergy = Math.round(this.lightEnergy);
+    const nearClue = this.getNearClueInfo();
+    const puzzleSnapshot = this.puzzle.toSnapshot(this.terminalPanelOpen, nearClue);
+
+    const nearNode = this.nearNodeId
+      ? this.routeNodes.find((n) => n.id === this.nearNodeId) ?? null
+      : null;
+    const nearNodeAlreadySolved = Boolean(nearNode?.discovered);
+    const nearNodeLockedByOrder = Boolean(
+      nearNode && !nearNode.discovered && nextNode && nextNode.id !== nearNode.id,
+    );
+    const nodePuzzleSnapshot = this.nodePuzzles.getSnapshot({
+      nearNodeId: this.nearNodeId,
+      nearNodeSeq: nearNode ? nearNode.seq : null,
+      nearNodeLabel: nearNode ? nearNode.label : null,
+      nearNodeAlreadySolved,
+      nearNodeLockedByOrder,
+      openNodeId: this.openNodeId,
+    });
 
     const key = [
       this.phase,
@@ -1158,6 +1701,23 @@ export class CoastalStreetEngine {
       this.runId ?? '',
       this.apiSyncError ?? '',
       this.contextLost ? 1 : 0,
+      puzzleSnapshot.phase,
+      puzzleSnapshot.cluesFoundCount,
+      puzzleSnapshot.repairedPort ?? '',
+      puzzleSnapshot.wrongAttempts,
+      puzzleSnapshot.panelOpen ? 1 : 0,
+      puzzleSnapshot.lastFeedback ?? '',
+      puzzleSnapshot.nearClueLabel ?? '',
+      this.nearNodeId ?? '',
+      this.openNodeId ?? '',
+      nodePuzzleSnapshot.pierBridge.moveCount,
+      nodePuzzleSnapshot.pierBridge.solved ? 1 : 0,
+      nodePuzzleSnapshot.houseWall.saltClearedCount,
+      nodePuzzleSnapshot.houseWall.currentLoad,
+      nodePuzzleSnapshot.houseWall.solved ? 1 : 0,
+      nodePuzzleSnapshot.roadsideRelay.moveCount,
+      nodePuzzleSnapshot.roadsideRelay.litCount,
+      nodePuzzleSnapshot.roadsideRelay.solved ? 1 : 0,
       hintText,
     ].join('|');
 
@@ -1197,6 +1757,8 @@ export class CoastalStreetEngine {
       runId: this.runId,
       apiSyncError: this.apiSyncError,
       contextLost: this.contextLost,
+      generatorPuzzle: puzzleSnapshot,
+      nodePuzzle: nodePuzzleSnapshot,
     });
   }
 
@@ -1323,18 +1885,71 @@ export class CoastalStreetEngine {
     this.explorer.root.position.copy(this.playerPos);
     this.explorer.root.rotation.y = this.playerYaw;
 
-    const swing = moveMag > 0.04 ? Math.sin(this.walkCycle) * 0.48 : 0;
+    // Distinct posture & gait animations tailored to female and male explorer rigs
+    const isFemale = this.explorer.gender === 'female';
+    const isMoving = moveMag > 0.04;
+    const strideAmp = isFemale ? 0.42 : 0.5;
+    const swing = isMoving ? Math.sin(this.walkCycle) * strideAmp : 0;
+
     this.explorer.leftLeg.rotation.x = THREE.MathUtils.damp(this.explorer.leftLeg.rotation.x, swing, 10, dt);
     this.explorer.rightLeg.rotation.x = THREE.MathUtils.damp(this.explorer.rightLeg.rotation.x, -swing, 10, dt);
-    this.explorer.leftArm.rotation.x = THREE.MathUtils.damp(this.explorer.leftArm.rotation.x, -swing * 0.65, 10, dt);
+    this.explorer.leftArm.rotation.x = THREE.MathUtils.damp(
+      this.explorer.leftArm.rotation.x,
+      isFemale ? -swing * 0.52 : -swing * 0.36, // Male carries field notebook steadier
+      10,
+      dt,
+    );
     this.explorer.rightArm.rotation.x = THREE.MathUtils.damp(
       this.explorer.rightArm.rotation.x,
-      this.lanternFocused ? 0.35 : Math.sin(elapsed * 2.1) * 0.05 + swing * 0.14,
+      this.lanternFocused
+        ? isFemale
+          ? 0.4
+          : 0.3
+        : isFemale
+          ? 0.1 + Math.sin(elapsed * 2.0) * 0.04 + swing * 0.1
+          : Math.sin(elapsed * 1.9) * 0.045 + swing * 0.16,
       8,
       dt,
     );
-    this.explorer.bodyGroup.position.y =
-      moveMag > 0.04 ? Math.abs(Math.sin(this.walkCycle)) * 0.055 : Math.sin(elapsed * 1.8) * 0.015;
+    const bounceTarget = isMoving
+      ? Math.abs(Math.sin(this.walkCycle)) * (isFemale ? 0.046 : 0.062)
+      : Math.sin(elapsed * 1.8) * 0.015;
+    this.explorer.bodyGroup.position.y = THREE.MathUtils.damp(
+      this.explorer.bodyGroup.position.y,
+      bounceTarget,
+      12,
+      dt,
+    );
+    this.explorer.bodyGroup.rotation.z = THREE.MathUtils.damp(
+      this.explorer.bodyGroup.rotation.z,
+      isMoving && isFemale ? Math.sin(this.walkCycle) * 0.028 : 0,
+      8,
+      dt,
+    );
+    this.explorer.bodyGroup.rotation.y = THREE.MathUtils.damp(
+      this.explorer.bodyGroup.rotation.y,
+      isMoving && !isFemale ? Math.sin(this.walkCycle) * 0.042 : 0,
+      8,
+      dt,
+    );
+
+    if (this.explorer.hairPivot) {
+      const targetHairX =
+        Math.sin(elapsed * 2.1) * 0.06 + (isMoving ? moveMag * 0.18 : 0) + windGust * 0.045;
+      const targetHairZ = Math.sin(elapsed * 1.55) * 0.085 * windGust;
+      this.explorer.hairPivot.rotation.x = THREE.MathUtils.damp(
+        this.explorer.hairPivot.rotation.x,
+        targetHairX,
+        7,
+        dt,
+      );
+      this.explorer.hairPivot.rotation.z = THREE.MathUtils.damp(
+        this.explorer.hairPivot.rotation.z,
+        targetHairZ,
+        7,
+        dt,
+      );
+    }
 
     // Lantern energy drain / calm recharge (existing contracts untouched)
     if (this.phase === 'playing') {
@@ -1408,11 +2023,102 @@ export class CoastalStreetEngine {
     this.feedCableMat.uniforms.uLanternActive.value = this.mainCableMat.uniforms.uLanternActive.value;
     this.feedCableMat.uniforms.uTime.value = elapsed;
 
+    // Physical memory trace decals strictly fade in/out with the Anı Feneri
+    const repairedBoost = this.puzzle.getState().repairedPort === 'B' ? 1 : 0;
+    const tracesVisible = this.memoryTrace.update(
+      this.explorer.lanternWorldPos,
+      this.mainCableMat.uniforms.uRevealRadius.value,
+      this.mainCableMat.uniforms.uLanternActive.value,
+      repairedBoost,
+    );
+    if (this.phase === 'playing' && activeLantern && tracesVisible) {
+      if (this.puzzle.markTracesRevealed()) {
+        this.audio.playTraceRevealSoft();
+        this.persistPuzzleState();
+        this.callbacks.onPuzzleEvent('traces_revealed', 'traces_revealed', {
+          phase: this.puzzle.getPhase(),
+        });
+      }
+    }
+
+    // Sequential wave glow for protruding exposed cable stubs along the hidden buried route
+    let nearUnlockedStubLit = false;
+    for (const stub of this.stubItems) {
+      const stageIdx = stub.stage - 1;
+      const stageUnlocked =
+        stageIdx < 3 ? Boolean(this.routeNodes[stageIdx]?.discovered) : this.generatorStarted;
+
+      if (stageUnlocked && this.stageUnlockedAt[stageIdx] === null) {
+        this.stageUnlockedAt[stageIdx] = elapsed;
+      }
+
+      const unlockedAt = this.stageUnlockedAt[stageIdx];
+      const delaySec = stub.orderInStage * 0.28;
+      const waveReady = stageUnlocked && unlockedAt !== null && elapsed >= unlockedAt + delaySec;
+      const target = waveReady ? 1 : 0;
+      stub.glowLevel = THREE.MathUtils.damp(stub.glowLevel, target, 4.2, dt);
+
+      const lvl = stub.glowLevel;
+      if (lvl > 0.02) {
+        const travelingWave =
+          0.84 + 0.26 * Math.sin(elapsed * 3.4 - stub.orderInStage * 0.9 - stageIdx * 0.7);
+        stub.mat.color.set('#e8a735');
+        stub.mat.emissive.set('#f5a623');
+        stub.mat.emissiveIntensity =
+          (2.15 * lvl * travelingWave) + (this.generatorStarted ? 0.65 * lvl : 0);
+        stub.rig.haloMat.opacity = lvl * (0.38 * travelingWave);
+      } else {
+        // Locked stubs stay dark & understated unless gently grazed by Anı Feneri
+        stub.mat.color.set('#222f3a');
+        stub.mat.emissive.set('#6e4816');
+        stub.mat.emissiveIntensity = activeLantern ? 0.08 : 0;
+        stub.rig.haloMat.opacity = 0;
+      }
+
+      if (lvl > 0.35 && activeLantern) {
+        const d = _vecA.copy(this.explorer.lanternWorldPos).setY(0).distanceTo(_vecB.copy(stub.pos).setY(0));
+        if (d < 4.8) nearUnlockedStubLit = true;
+      }
+    }
+
+    if (this.phase === 'playing' && activeLantern && nearUnlockedStubLit) {
+      if (this.puzzle.markTracesRevealed()) {
+        this.audio.playTraceRevealSoft();
+        this.persistPuzzleState();
+      }
+    }
+
+    // Gentle decay for generator fuse-blow spark flash + brief pilot lamp dip
+    if (this.sparkFlash > 0) {
+      this.sparkFlash = Math.max(0, this.sparkFlash - dt * 3.2);
+      this.generator.sparkLight.intensity = this.sparkFlash * 10;
+      if (!this.generatorStarted) {
+        this.generator.pilotMat.emissiveIntensity = Math.max(0.04, 0.35 * (1 - this.sparkFlash));
+      }
+    } else {
+      this.generator.sparkLight.intensity = 0;
+      if (!this.generatorStarted) {
+        this.generator.pilotMat.emissiveIntensity = THREE.MathUtils.damp(
+          this.generator.pilotMat.emissiveIntensity,
+          0.35,
+          8,
+          dt,
+        );
+      }
+    }
+
+    const nextActiveNode = this.getNextUndiscoveredNode();
     for (const node of this.routeNodes) {
-      if (node.seq === 0 && !node.discovered && (this.phase === 'title' || this.phase === 'playing')) {
+      if (
+        nextActiveNode &&
+        node.id === nextActiveNode.id &&
+        !node.discovered &&
+        (this.phase === 'title' || this.phase === 'playing')
+      ) {
         node.marker.guideGlint.visible = true;
-        node.marker.guideGlintMat.opacity = 0.28 + 0.18 * (0.5 + 0.5 * Math.sin(elapsed * 2.4));
-        node.marker.guideGlint.position.y = 0.98 + Math.sin(elapsed * 1.9) * 0.06;
+        node.marker.guideGlintMat.opacity = 0.42 + 0.28 * (0.5 + 0.5 * Math.sin(elapsed * 2.8));
+        const baseY = node.seq === 0 ? 1.45 : node.seq === 1 ? 2.28 : 0.72;
+        node.marker.guideGlint.position.y = baseY + Math.sin(elapsed * 2.0) * 0.06;
       } else {
         node.marker.guideGlint.visible = false;
         node.marker.guideGlintMat.opacity = 0;
@@ -1420,22 +2126,30 @@ export class CoastalStreetEngine {
     }
 
     if (this.phase === 'playing') {
-      const progression = advanceRouteProgress(
-        { x: this.playerPos.x, z: this.playerPos.z },
-        this.toRouteNodeStates(),
-        NODE_INTERACT_RADIUS,
-      );
-      if (progression.newlyDiscovered) {
-        const discovered = this.routeNodes.find((n) => n.id === progression.newlyDiscovered?.id);
-        if (discovered) {
-          discovered.discovered = true;
-          discovered.marker.slitMat.emissiveIntensity = 2.4;
-          this.audio.playNodeDiscovery(discovered.seq);
-          this.callbacks.onNodeDiscovered({
-            seq: discovered.seq,
-            id: discovered.id,
-            label: discovered.label,
-          });
+      // Find closest route node within interaction range (generous touch radius + close hysteresis)
+      let closestId: RouteNodeId | null = null;
+      let closestDist = NODE_INTERACT_RADIUS + 1.0;
+      for (const node of this.routeNodes) {
+        if (!isRouteNodeId(node.id)) continue;
+        const dist = _vecA.copy(this.playerPos).setY(0).distanceTo(_vecB.copy(node.pos).setY(0));
+        if (dist <= closestDist) {
+          closestDist = dist;
+          closestId = node.id;
+        }
+      }
+      this.nearNodeId = closestId;
+      if (this.openNodeId) {
+        const openNode = this.routeNodes.find((n) => n.id === this.openNodeId);
+        if (openNode) {
+          const openDist = _vecA
+            .copy(this.playerPos)
+            .setY(0)
+            .distanceTo(_vecB.copy(openNode.pos).setY(0));
+          if (openDist > NODE_INTERACT_RADIUS + 2.0) {
+            this.openNodeId = null;
+          }
+        } else {
+          this.openNodeId = null;
         }
       }
 
@@ -1450,17 +2164,32 @@ export class CoastalStreetEngine {
         .setY(0)
         .distanceTo(_vecB.set(GENERATOR_POS.x, 0, GENERATOR_POS.z));
       this.nearGenerator = genDist <= GENERATOR_INTERACT_DIST;
-      this.canActivateGen = checkCanActivateGenerator(
-        { x: this.playerPos.x, z: this.playerPos.z },
-        GENERATOR_POS,
-        this.toRouteNodeStates(),
-        this.generatorStarted,
-        GENERATOR_INTERACT_DIST,
-      );
+      if (this.nearGenerator && this.puzzle.markGeneratorDiscovered()) {
+        this.persistPuzzleState();
+        this.callbacks.onPuzzleEvent('generator_discovered', 'generator_discovered', {
+          phase: this.puzzle.getPhase(),
+        });
+      }
+      if (!this.nearGenerator && this.terminalPanelOpen) {
+        this.terminalPanelOpen = false;
+      }
+
+      this.canActivateGen =
+        this.puzzle.canStartGeneratorNow() &&
+        checkCanActivateGenerator(
+          { x: this.playerPos.x, z: this.playerPos.z },
+          GENERATOR_POS,
+          this.toRouteNodeStates(),
+          this.generatorStarted,
+          GENERATOR_INTERACT_DIST,
+        );
     } else {
+      this.nearNodeId = null;
+      this.openNodeId = null;
       this.nearBarrier = false;
       this.nearGenerator = false;
       this.canActivateGen = false;
+      if (this.terminalPanelOpen) this.terminalPanelOpen = false;
     }
 
     if (this.generatorStarted) {
@@ -1486,9 +2215,14 @@ export class CoastalStreetEngine {
         this.feedCableMat.uniforms.uFeedProgress.value = this.feedProgress;
       }
 
-      // Zone 1: Coastal Street Lamps
+      // First puzzle scope: light ONLY Sahil Sokağı (street). Kilitli Ev & İskele stay dark!
       if (this.feedProgress >= 0.9 && !this.lampLit) {
         this.lampLit = true;
+        this.houseLit = false;
+        this.pierLit = false;
+        this.puzzle.markStreetLit();
+        this.persistPuzzleState();
+        this.phase = 'completed';
         this.audio.playLampIgnite();
         if (
           !this.lampCallbackFired &&
@@ -1500,20 +2234,17 @@ export class CoastalStreetEngine {
         this.emitSnapshot(true);
       }
 
-      // Zone 2: Locked House exterior porch lamp & windows
-      if (this.powerProgress >= 0.72 && !this.houseLit) {
-        this.houseLit = true;
-        this.emitSnapshot(true);
-      }
-
-      // Zone 3: Pier lamps & sea reflections
-      if (this.powerProgress >= 0.88 && !this.pierLit) {
-        this.pierLit = true;
-        this.phase = 'completed';
-        this.emitSnapshot(true);
-      }
-
       if (this.lampLit) {
+        this.houseLighting.start();
+        this.houseLighting.update(dt);
+        this.applyHouseLightingFrames(elapsed);
+
+        if (this.houseLighting.isHouseZoneLit() && !this.houseLit) {
+          this.houseLit = true;
+          this.pierLit = false; // Pier remains dark for a later stage
+          this.emitSnapshot(true);
+        }
+
         for (const [idx, lamp] of [this.heroStreetLamp, ...this.secondaryStreetLamps].entries()) {
           const scale = idx === 0 ? 1 : 0.78;
           lamp.bulbMat.emissiveIntensity = THREE.MathUtils.damp(lamp.bulbMat.emissiveIntensity, 4.2 * scale, 5, dt);
@@ -1523,59 +2254,6 @@ export class CoastalStreetEngine {
           }
           lamp.coneMat.opacity = THREE.MathUtils.damp(lamp.coneMat.opacity, 0.1 * scale, 3.2, dt);
           lamp.groundPoolMat.opacity = THREE.MathUtils.damp(lamp.groundPoolMat.opacity, 0.6 * scale, 3.0, dt);
-        }
-      }
-
-      if (this.houseLit) {
-        this.lockedHouse.porchBulbMat.emissiveIntensity = THREE.MathUtils.damp(
-          this.lockedHouse.porchBulbMat.emissiveIntensity,
-          3.4,
-          4.5,
-          dt,
-        );
-        this.lockedHouse.porchLight.intensity = THREE.MathUtils.damp(
-          this.lockedHouse.porchLight.intensity,
-          28,
-          3.0,
-          dt,
-        );
-        this.lockedHouse.porchPoolMat.opacity = THREE.MathUtils.damp(
-          this.lockedHouse.porchPoolMat.opacity,
-          0.56,
-          2.6,
-          dt,
-        );
-        this.lockedHouse.winMat.color.set('#f5cb7f');
-        this.lockedHouse.winMat.emissiveIntensity = THREE.MathUtils.damp(
-          this.lockedHouse.winMat.emissiveIntensity,
-          0.88,
-          2.2,
-          dt,
-        );
-
-        for (const house of this.backdropHouses) {
-          if (!house.initiallyWarm) {
-            house.winMat.color.set('#e8bc74');
-            house.winMat.emissive.set('#b86d1b');
-            house.winMat.emissiveIntensity = THREE.MathUtils.damp(house.winMat.emissiveIntensity, 0.48, 1.6, dt);
-          }
-        }
-      }
-
-      if (this.pierLit) {
-        const seaShimmer = 0.34 + 0.08 * Math.sin(elapsed * 2.6);
-        for (const pLamp of this.pierLamps) {
-          pLamp.bulbMat.emissiveIntensity = THREE.MathUtils.damp(pLamp.bulbMat.emissiveIntensity, 3.8, 4.5, dt);
-          if (pLamp.lampLight) {
-            pLamp.lampLight.intensity = THREE.MathUtils.damp(pLamp.lampLight.intensity, 36, 3.0, dt);
-          }
-          pLamp.deckPoolMat.opacity = THREE.MathUtils.damp(pLamp.deckPoolMat.opacity, 0.52, 2.8, dt);
-          pLamp.seaReflectionMat.opacity = THREE.MathUtils.damp(
-            pLamp.seaReflectionMat.opacity,
-            seaShimmer,
-            2.2,
-            dt,
-          );
         }
       }
     }
@@ -1668,6 +2346,7 @@ export class CoastalStreetEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.audio.dispose();
+    this.memoryTrace.dispose();
     this.textures.dispose();
     this.scene.environment = null;
     this.environmentTex.dispose();
