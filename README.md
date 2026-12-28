@@ -1,5 +1,11 @@
 # Mahalle: Son Işık
 
+> **Güncel Prototip Durumu (Aktif Çalışma Ortamı):**
+> - **Hedef platform:** Android telefon (mobil tarayıcı / dikey ekran, tek elle dokunmatik kontrol) ve web. **iOS proje kapsamından çıkarılmıştır.**
+> - **Çalışan uygulama:** Node.js + Express (`server.ts`) ve React + Vite + Three.js (`src/game/*`, `src/components/GameHud.tsx`).
+> - **Veri saklama:** Aktif Node.js sunucusu **geçici bellek içi (`Map`)** depolama kullanır; sunucu yeniden başlatıldığında run kayıtları sıfırlanır. Ücretli bulut veritabanı veya dış servis kullanılmamaktadır.
+> - **Korunan GitHub iskelet dosyaları:** Aşağıda belgelenen Python/FastAPI/SQLAlchemy/PostgreSQL/Redis/ARQ dosyaları (`app/`, `alembic/`, `pyproject.toml`, `.github/workflows/ci.yml`) GitHub'dan alınan taslak/iskelet dosyalar olarak korunmuştur; aktif çalışma zamanı Node.js/Three.js uygulamasıdır.
+
 **Mahalle: Son Işık**, fırtına sonrası karanlığa gömülen bir sahil mahallesini keşfetme, sakinlerini kurtarma ve mahalleyi birlikte yeniden canlandırma üzerine kurulu mobil oyun projesidir.
 
 Oyuncular kısa keşif turlarında ışık kaynaklarını, kayıp eşyaları ve mahalle sakinlerine ait anıları bulur. Keşfedilen anılar sahiplerine ulaştırıldığında mahallede kalıcı değişimler meydana gelir.
@@ -8,7 +14,7 @@ Oyuncular kısa keşif turlarında ışık kaynaklarını, kayıp eşyaları ve 
 
 ## 1. Proje hedefleri
 
-- iOS ve Android mobil platformlarını desteklemek.
+- Android mobil platformunu (tarayıcı/dikey ekran) desteklemek (iOS kapsam dışı).
 - Kısa, tekrar oynanabilir keşif turları sunmak.
 - Mahalledeki kalıcı ilerlemeyi görünür kılmak.
 - Keşif, kaynak toplama ve hikâye anlatımını birleştirmek.
