@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ProceduralTexturePack } from './textures';
+import { CharacterGender } from './types';
 
 export interface ExplorerRig {
   root: THREE.Group;
@@ -43,7 +44,11 @@ export interface CableNodeMarkerRig {
   guideGlintMat: THREE.MeshBasicMaterial;
 }
 
-export function createExplorerCharacter(textures: ProceduralTexturePack): ExplorerRig {
+export function createExplorerCharacter(
+  textures: ProceduralTexturePack,
+  gender: CharacterGender = 'male',
+): ExplorerRig {
+  const isFemale = gender === 'female';
   const root = new THREE.Group();
 
   const shadow = new THREE.Mesh(
@@ -63,12 +68,12 @@ export function createExplorerCharacter(textures: ProceduralTexturePack): Explor
   root.add(bodyGroup);
 
   const coatMat = new THREE.MeshStandardMaterial({
-    color: '#22475a',
+    color: isFemale ? '#284c63' : '#204659',
     roughness: 0.62,
     metalness: 0.06,
   });
   const trimMat = new THREE.MeshStandardMaterial({
-    color: '#c28b39',
+    color: isFemale ? '#c97e4a' : '#c28b39',
     roughness: 0.88,
     metalness: 0.0,
   });
@@ -78,8 +83,24 @@ export function createExplorerCharacter(textures: ProceduralTexturePack): Explor
     metalness: 0.14,
   });
   const skinMat = new THREE.MeshStandardMaterial({
-    color: '#cfb29c',
-    roughness: 0.78,
+    color: isFemale ? '#d8bcab' : '#cfb09a',
+    roughness: 0.76,
+    metalness: 0.0,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: isFemale ? '#3b2820' : '#26201c',
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  const featureMat = new THREE.MeshStandardMaterial({
+    color: '#1a1b1f',
+    roughness: 0.4,
+    metalness: 0.08,
+  });
+  const eyeHighlightMat = new THREE.MeshBasicMaterial({ color: '#eef4f8' });
+  const mouthMat = new THREE.MeshStandardMaterial({
+    color: isFemale ? '#9c5f58' : '#85584d',
+    roughness: 0.72,
     metalness: 0.0,
   });
   const packMat = new THREE.MeshStandardMaterial({
@@ -97,34 +118,43 @@ export function createExplorerCharacter(textures: ProceduralTexturePack): Explor
     const leg = new THREE.Group();
     leg.position.set(xOffset, 0.68, 0);
 
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.5, 10), coatMat);
+    const thigh = new THREE.Mesh(
+      new THREE.CylinderGeometry(isFemale ? 0.1 : 0.11, isFemale ? 0.088 : 0.095, 0.5, 10),
+      coatMat,
+    );
     thigh.position.y = -0.25;
     thigh.castShadow = true;
     leg.add(thigh);
 
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.18, 0.3), bootMat);
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(isFemale ? 0.18 : 0.2, 0.18, 0.29), bootMat);
     boot.position.set(0, -0.59, 0.045);
     boot.castShadow = true;
     leg.add(boot);
 
     return leg;
   };
-  const leftLeg = makeLeg(-0.14);
-  const rightLeg = makeLeg(0.14);
+  const leftLeg = makeLeg(isFemale ? -0.125 : -0.14);
+  const rightLeg = makeLeg(isFemale ? 0.125 : 0.14);
   bodyGroup.add(leftLeg, rightLeg);
 
-  const coatSkirt = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.36, 0.62, 14), coatMat);
+  const coatSkirt = new THREE.Mesh(
+    new THREE.CylinderGeometry(isFemale ? 0.22 : 0.24, isFemale ? 0.39 : 0.35, 0.62, 14),
+    coatMat,
+  );
   coatSkirt.position.y = 0.92;
   coatSkirt.castShadow = true;
   coatSkirt.receiveShadow = true;
   bodyGroup.add(coatSkirt);
 
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.42, 14), coatMat);
+  const torso = new THREE.Mesh(
+    new THREE.CylinderGeometry(isFemale ? 0.195 : 0.23, isFemale ? 0.24 : 0.26, 0.42, 14),
+    coatMat,
+  );
   torso.position.y = 1.32;
   torso.castShadow = true;
   bodyGroup.add(torso);
 
-  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.055, 8, 16), trimMat);
+  const scarf = new THREE.Mesh(new THREE.TorusGeometry(isFemale ? 0.175 : 0.19, 0.055, 8, 16), trimMat);
   scarf.rotation.x = Math.PI / 2;
   scarf.position.y = 1.49;
   bodyGroup.add(scarf);
@@ -134,17 +164,82 @@ export function createExplorerCharacter(textures: ProceduralTexturePack): Explor
   scarfTail.rotation.x = 0.24;
   bodyGroup.add(scarfTail);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 14), skinMat);
-  head.position.set(0, 1.66, 0.02);
+  // Head & expressive face facing local -Z (character's forward direction)
+  const head = new THREE.Mesh(new THREE.SphereGeometry(isFemale ? 0.172 : 0.18, 16, 14), skinMat);
+  head.position.set(0, 1.66, 0.01);
   head.castShadow = true;
   bodyGroup.add(head);
 
+  // Eyes + subtle highlights
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.021, 8, 8), featureMat);
+    eye.position.set(side * 0.058, 1.675, -0.156);
+    bodyGroup.add(eye);
+
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.007, 6, 6), eyeHighlightMat);
+    glint.position.set(side * 0.052, 1.682, -0.173);
+    bodyGroup.add(glint);
+
+    // Eyebrows
+    const brow = new THREE.Mesh(
+      new THREE.BoxGeometry(isFemale ? 0.052 : 0.058, isFemale ? 0.012 : 0.017, 0.018),
+      hairMat,
+    );
+    brow.position.set(side * 0.06, isFemale ? 1.716 : 1.71, -0.156);
+    brow.rotation.z = side * (isFemale ? -0.14 : -0.05);
+    bodyGroup.add(brow);
+  }
+
+  // Sculpted nose
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.048, 6), skinMat);
+  nose.rotation.x = -Math.PI * 0.5;
+  nose.position.set(0, 1.648, -0.18);
+  bodyGroup.add(nose);
+
+  // Gentle mouth
+  const mouth = new THREE.Mesh(
+    new THREE.BoxGeometry(isFemale ? 0.058 : 0.064, isFemale ? 0.013 : 0.011, 0.015),
+    mouthMat,
+  );
+  mouth.position.set(0, 1.602, -0.158);
+  bodyGroup.add(mouth);
+
+  // Hair styling peeking cleanly beneath the hood (distinct male / female silhouettes)
+  if (isFemale) {
+    for (const side of [-1, 1]) {
+      const lock = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.026, 0.24, 8), hairMat);
+      lock.position.set(side * 0.145, 1.6, -0.045);
+      lock.rotation.z = side * -0.14;
+      bodyGroup.add(lock);
+    }
+    const bangs = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.055, 0.08), hairMat);
+    bangs.position.set(0, 1.775, -0.105);
+    bangs.rotation.x = 0.25;
+    bodyGroup.add(bangs);
+
+    const ponytail = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.03, 0.28, 8), hairMat);
+    ponytail.position.set(0, 1.56, 0.215);
+    ponytail.rotation.x = 0.42;
+    bodyGroup.add(ponytail);
+  } else {
+    const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.055, 0.09), hairMat);
+    hairTop.position.set(0, 1.778, -0.098);
+    bodyGroup.add(hairTop);
+
+    for (const side of [-1, 1]) {
+      const sideburn = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.11, 0.055), hairMat);
+      sideburn.position.set(side * 0.156, 1.66, -0.035);
+      bodyGroup.add(sideburn);
+    }
+  }
+
+  // Hood pulled back slightly so the face and hair are clearly visible
   const hood = new THREE.Mesh(
-    new THREE.SphereGeometry(0.215, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.72),
+    new THREE.SphereGeometry(isFemale ? 0.205 : 0.214, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
     coatMat,
   );
-  hood.position.set(0, 1.67, -0.02);
-  hood.rotation.x = -0.35;
+  hood.position.set(0, 1.69, 0.045);
+  hood.rotation.x = -0.62;
   hood.castShadow = true;
   bodyGroup.add(hood);
 
@@ -1284,4 +1379,212 @@ export function createPerimeterStoneWall(
   wall.receiveShadow = true;
   group.add(wall);
   return group;
+}
+
+export interface CoastalTreeRig {
+  root: THREE.Group;
+  branches: Array<{ pivot: THREE.Group; baseRotX: number; baseRotZ: number; phase: number }>;
+}
+
+/**
+ * Stylized low-poly coastal tree with hinged branches that bend in wind gusts.
+ */
+export function createCoastalTree(
+  textures: ProceduralTexturePack,
+  scale = 1,
+  seed = 1,
+): CoastalTreeRig {
+  const root = new THREE.Group();
+  const branches: CoastalTreeRig['branches'] = [];
+
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#3f3126',
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const leafColors = ['#203b3e', '#264546', '#2c4f49'];
+
+  // Slightly tapered trunk
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16 * scale, 0.3 * scale, 3.6 * scale, 8),
+    barkMat,
+  );
+  trunk.position.y = 1.8 * scale;
+  trunk.castShadow = true;
+  trunk.receiveShadow = true;
+  root.add(trunk);
+
+  // 4 hinged swaying branches with layered stylized coastal foliage clusters
+  const branchConfigs: Array<[number, number, number, number, number]> = [
+    [2.75, 0.0, 0.35, 0.42, 0.25],
+    [3.15, 2.0, 0.28, -0.36, 1.4],
+    [3.35, 4.1, -0.3, 0.34, 2.6],
+    [3.65, 5.4, 0.14, -0.18, 3.8],
+  ];
+
+  branchConfigs.forEach(([yFrac, yaw, tiltX, tiltZ, phaseOff], idx) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(0, yFrac * scale, 0);
+    pivot.rotation.y = yaw + seed * 0.7;
+
+    const boughLen = (idx === 3 ? 1.05 : 1.55) * scale;
+    const bough = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055 * scale, 0.1 * scale, boughLen, 6),
+      barkMat,
+    );
+    bough.position.set(0, boughLen * 0.46, 0.25 * scale);
+    bough.rotation.x = 0.55;
+    bough.castShadow = true;
+    pivot.add(bough);
+
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: leafColors[(idx + Math.round(seed)) % leafColors.length],
+      roughness: 0.86,
+      metalness: 0.02,
+    });
+
+    const cluster1 = new THREE.Mesh(
+      new THREE.DodecahedronGeometry((idx === 3 ? 1.05 : 0.92) * scale, 1),
+      leafMat,
+    );
+    cluster1.scale.set(1.22, 0.76, 1.15);
+    cluster1.position.set(0, boughLen * 0.92, 0.55 * scale);
+    cluster1.castShadow = true;
+    cluster1.receiveShadow = true;
+    pivot.add(cluster1);
+
+    const cluster2 = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.68 * scale, 0),
+      leafMat,
+    );
+    cluster2.scale.set(1.15, 0.68, 1.1);
+    cluster2.position.set((idx % 2 === 0 ? 0.52 : -0.48) * scale, boughLen * 0.78, 0.88 * scale);
+    pivot.add(cluster2);
+
+    pivot.rotation.x = tiltX;
+    pivot.rotation.z = tiltZ;
+    root.add(pivot);
+
+    branches.push({
+      pivot,
+      baseRotX: tiltX,
+      baseRotZ: tiltZ,
+      phase: phaseOff + seed * 1.1,
+    });
+  });
+
+  return { root, branches };
+}
+
+export interface MistBankItem {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseZ: number;
+  speed: number;
+  phase: number;
+}
+
+/**
+ * Low-lying drifting mist bank planes enhancing coastal depth and fog feel.
+ */
+export function createMistBanks(textures: ProceduralTexturePack): MistBankItem[] {
+  const items: MistBankItem[] = [];
+  const specs: Array<[number, number, number, number, number, number]> = [
+    [-2.0, 1.35, 6.0, 18, 12, 0.45],
+    [1.5, 1.5, -7.5, 22, 14, 0.36],
+    [-12.0, 1.3, -5.0, 20, 16, 0.4],
+    [14.5, 0.45, -7.2, 22, 15, 0.55],
+    [22.0, 0.6, -16.0, 26, 18, 0.3],
+    [-6.0, 1.8, -18.5, 24, 15, 0.42],
+  ];
+
+  specs.forEach(([x, y, z, w, h, speed], idx) => {
+    const mat = new THREE.MeshBasicMaterial({
+      map: textures.mistPuff,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, y, z);
+    items.push({ mesh, baseX: x, baseZ: z, speed, phase: idx * 1.37 });
+  });
+
+  return items;
+}
+
+export interface FallenLeafParticle {
+  x: number;
+  y: number;
+  z: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  scale: number;
+  speed: number;
+  phase: number;
+}
+
+export interface FallenLeavesRig {
+  mesh: THREE.InstancedMesh;
+  items: FallenLeafParticle[];
+}
+
+/**
+ * Lightweight instanced ground leaves blown across the street and courtyard by coastal wind.
+ */
+export function createFallenLeaves(count = 110): FallenLeavesRig {
+  const geo = new THREE.PlaneGeometry(0.19, 0.12);
+  geo.rotateX(-Math.PI / 2);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.85,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.InstancedMesh(geo, mat, count);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+  const palette = [
+    new THREE.Color('#8c6234'),
+    new THREE.Color('#6f4e2a'),
+    new THREE.Color('#4a5f4d'),
+    new THREE.Color('#a6783c'),
+    new THREE.Color('#5a5337'),
+  ];
+
+  const items: FallenLeafParticle[] = [];
+  let seed = 9187;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+
+  for (let i = 0; i < count; i += 1) {
+    const inCourtyard = i < 32;
+    const x = inCourtyard ? -17.0 + rand() * 11.0 : -5.3 + rand() * 10.0;
+    const z = inCourtyard ? -13.0 + rand() * 16.0 : -19.2 + rand() * 34.0;
+    const item: FallenLeafParticle = {
+      x,
+      y: 0.035 + rand() * 0.04,
+      z,
+      rotX: (rand() - 0.5) * 0.35,
+      rotY: rand() * Math.PI * 2,
+      rotZ: (rand() - 0.5) * 0.3,
+      scale: 0.72 + rand() * 0.65,
+      speed: 0.45 + rand() * 0.85,
+      phase: rand() * Math.PI * 2,
+    };
+    items.push(item);
+    mesh.setColorAt(i, palette[Math.floor(rand() * palette.length)]);
+  }
+  if (mesh.instanceColor) {
+    mesh.instanceColor.needsUpdate = true;
+  }
+
+  return { mesh, items };
 }

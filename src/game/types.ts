@@ -25,8 +25,15 @@ export interface LightingZoneStatus {
   pier: boolean;
 }
 
+export type CharacterGender = 'male' | 'female';
+
 export interface GameSnapshot {
   phase: GamePhase;
+  characterGender: CharacterGender;
+  completionDismissed: boolean;
+  cameraYaw: number;
+  cameraPitch: number;
+  cameraSensitivity: number;
   currentZone: 'street' | 'house' | 'pier';
   currentZoneLabel: string;
   lightingZones: LightingZoneStatus;

@@ -4,15 +4,19 @@ import { CoastalAudio } from './audio';
 import {
   CableNodeMarkerRig,
   CoastalHouseRig,
+  CoastalTreeRig,
   createBrokenFence,
   createCableNodeMarker,
   createCoastalHouse,
+  createCoastalTree,
   createCrateAndBarrelCluster,
   createExplorerCharacter,
+  createFallenLeaves,
   createFallenPlanksCluster,
   createFishingBoat,
   createGenerator,
   createLockedHouse,
+  createMistBanks,
   createPerimeterStoneWall,
   createPierBollard,
   createPierLamp,
@@ -22,14 +26,22 @@ import {
   createStreetLamp,
   createUtilityPole,
   ExplorerRig,
+  FallenLeavesRig,
   GeneratorRig,
   LockedHouseRig,
+  MistBankItem,
   PierLampRig,
   StreetLampRig,
 } from './models';
 import {
   advanceRouteProgress,
+  applyCameraOrbitDelta,
   canActivateGenerator as checkCanActivateGenerator,
+  clampCameraSensitivity,
+  computeOrbitCameraPosition,
+  DEFAULT_CAMERA_DISTANCE,
+  DEFAULT_CAMERA_PITCH,
+  DEFAULT_CAMERA_SENSITIVITY,
   drainLight,
   GENERATOR_INTERACT_DIST,
   isRunReadyToExtract,
@@ -39,7 +51,7 @@ import {
   MAX_LIGHT_ENERGY,
   MAX_STEP_PER_FRAME,
   MOVE_SPEED,
-  movementStepForFrame,
+  movementStepRelativeToCamera,
   NODE_INTERACT_RADIUS,
   PLAYER_RADIUS,
   rechargeLight,
@@ -47,7 +59,7 @@ import {
   stepInWorld,
 } from './simulation';
 import { createProceduralTextures, ProceduralTexturePack } from './textures';
-import { GamePhase, GameSnapshot, MoveInput, RouteNodeStatus } from './types';
+import { CharacterGender, GamePhase, GameSnapshot, MoveInput, RouteNodeStatus } from './types';
 import {
   CAMERA_BLOCKER_COLLIDERS,
   GENERATOR_POS,
@@ -84,6 +96,7 @@ const _vecB = new THREE.Vector3();
 const _camTargetPos = new THREE.Vector3();
 const _camLookAt = new THREE.Vector3();
 const _currentLookAt = new THREE.Vector3();
+const _leafDummy = new THREE.Object3D();
 
 function detectSoftwareGl(): boolean {
   const probeCanvas = document.createElement('canvas');
@@ -221,13 +234,16 @@ export class CoastalStreetEngine {
   private readonly audio = new CoastalAudio();
   private readonly clock = new THREE.Clock();
 
-  private readonly explorer: ExplorerRig;
+  private explorer: ExplorerRig;
   private readonly generator: GeneratorRig;
   private readonly heroStreetLamp: StreetLampRig;
   private readonly secondaryStreetLamps: StreetLampRig[] = [];
   private readonly lockedHouse!: LockedHouseRig;
   private readonly pierLamps: PierLampRig[] = [];
   private readonly backdropHouses: CoastalHouseRig[] = [];
+  private readonly coastalTrees: CoastalTreeRig[] = [];
+  private readonly mistBanks: MistBankItem[] = [];
+  private readonly fallenLeaves: FallenLeavesRig;
   private readonly floatingBoats: Array<{ mesh: THREE.Group; baseY: number; phase: number }> = [];
   private readonly mainCableMat: THREE.ShaderMaterial;
   private readonly feedCableMat: THREE.ShaderMaterial;
@@ -239,6 +255,11 @@ export class CoastalStreetEngine {
   private touchMove: MoveInput = { x: 0, y: 0 };
 
   private phase: GamePhase = 'title';
+  private characterGender: CharacterGender = 'male';
+  private completionDismissed = false;
+  private cameraYaw = 0;
+  private cameraPitch = DEFAULT_CAMERA_PITCH;
+  private cameraSensitivity = DEFAULT_CAMERA_SENSITIVITY;
   private playerPos = new THREE.Vector3(PLAYER_SPAWN.x, 0, PLAYER_SPAWN.z);
   private playerYaw = 0;
   private walkCycle = 0;
@@ -293,7 +314,7 @@ export class CoastalStreetEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#0c1e2c');
-    this.scene.fog = new THREE.FogExp2('#0f2332', 0.025);
+    this.scene.fog = new THREE.FogExp2('#102636', 0.031);
 
     const aspect = (container.clientWidth || 390) / (container.clientHeight || 844);
     this.camera = new THREE.PerspectiveCamera(aspect < 0.75 ? 58 : 48, aspect, 0.1, 190);
@@ -314,8 +335,12 @@ export class CoastalStreetEngine {
     this.buildPierZone();
     this.buildUtilityLines();
     this.buildNaturalObstacles();
+    this.buildTreesAndFog();
 
-    this.explorer = createExplorerCharacter(this.textures);
+    this.fallenLeaves = createFallenLeaves(110);
+    this.scene.add(this.fallenLeaves.mesh);
+
+    this.explorer = createExplorerCharacter(this.textures, this.characterGender);
     this.explorer.root.position.copy(this.playerPos);
     this.scene.add(this.explorer.root);
 
@@ -632,6 +657,32 @@ export class CoastalStreetEngine {
     }
   }
 
+  private buildTreesAndFog(): void {
+    // Stylized coastal trees placed strictly outside walkable lanes (framing edges & skyline)
+    const treeSpecs: Array<[number, number, number, number]> = [
+      [-6.8, 13.8, 1.05, 1.0],
+      [-7.2, 6.8, 0.92, 2.3],
+      [-19.5, 4.8, 1.15, 3.1],
+      [-19.8, -11.5, 1.08, 4.2],
+      [-16.4, -16.4, 0.98, 5.4],
+      [-6.8, -18.5, 1.12, 6.0],
+      [6.9, -15.4, 0.88, 7.1],
+      [6.7, 13.0, 0.95, 8.3],
+    ];
+    for (const [x, z, scale, seed] of treeSpecs) {
+      const tree = createCoastalTree(this.textures, scale, seed);
+      tree.root.position.set(x, 0, z);
+      this.scene.add(tree.root);
+      this.coastalTrees.push(tree);
+    }
+
+    const banks = createMistBanks(this.textures);
+    for (const bank of banks) {
+      this.scene.add(bank.mesh);
+      this.mistBanks.push(bank);
+    }
+  }
+
   private buildCableRoute(): void {
     const p1 = new THREE.Vector3(ROUTE_NODE_DEFS[0].x, 0.08, ROUTE_NODE_DEFS[0].z);
     const p2 = new THREE.Vector3(ROUTE_NODE_DEFS[1].x, 0.08, ROUTE_NODE_DEFS[1].z);
@@ -805,6 +856,9 @@ export class CoastalStreetEngine {
 
     this.playerPos.set(PLAYER_SPAWN.x, 0, PLAYER_SPAWN.z);
     this.playerYaw = 0;
+    this.cameraYaw = 0;
+    this.cameraPitch = DEFAULT_CAMERA_PITCH;
+    this.completionDismissed = false;
     this.walkCycle = 0;
     this.footstepAccum = 0;
     this.lanternOn = true;
@@ -897,6 +951,51 @@ export class CoastalStreetEngine {
   public setTouchMove(input: MoveInput): void {
     this.touchMove.x = THREE.MathUtils.clamp(input.x, -1, 1);
     this.touchMove.y = THREE.MathUtils.clamp(input.y, -1, 1);
+  }
+
+  public addCameraDrag(deltaX: number, deltaY: number): void {
+    if (this.phase === 'title') return;
+    const next = applyCameraOrbitDelta(
+      { yaw: this.cameraYaw, pitch: this.cameraPitch },
+      deltaX,
+      deltaY,
+      this.cameraSensitivity,
+    );
+    this.cameraYaw = next.yaw;
+    this.cameraPitch = next.pitch;
+  }
+
+  public setCameraSensitivity(value: number): void {
+    this.cameraSensitivity = clampCameraSensitivity(value);
+    this.emitSnapshot(true);
+  }
+
+  public dismissCompletion(): void {
+    // Hides the completion banner WITHOUT resetting player progress or lights
+    this.completionDismissed = true;
+    this.emitSnapshot(true);
+  }
+
+  public setCharacterGender(gender: CharacterGender): void {
+    if (this.characterGender === gender) return;
+    this.characterGender = gender;
+
+    // Dispose previous character meshes & materials cleanly and swap in-place
+    const oldRoot = this.explorer.root;
+    this.scene.remove(oldRoot);
+    oldRoot.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) mat.dispose();
+      }
+    });
+
+    this.explorer = createExplorerCharacter(this.textures, this.characterGender);
+    this.explorer.root.position.copy(this.playerPos);
+    this.explorer.root.rotation.y = this.playerYaw;
+    this.scene.add(this.explorer.root);
+    this.emitSnapshot(true);
   }
 
   public setLanternOn(on: boolean): void {
@@ -1038,6 +1137,9 @@ export class CoastalStreetEngine {
 
     const key = [
       this.phase,
+      this.characterGender,
+      this.completionDismissed ? 1 : 0,
+      Math.round(this.cameraSensitivity * 10),
       zone.id,
       discoveredCount,
       nextNode?.id ?? '',
@@ -1064,6 +1166,11 @@ export class CoastalStreetEngine {
 
     this.callbacks.onSnapshot({
       phase: this.phase,
+      characterGender: this.characterGender,
+      completionDismissed: this.completionDismissed,
+      cameraYaw: this.cameraYaw,
+      cameraPitch: this.cameraPitch,
+      cameraSensitivity: this.cameraSensitivity,
       currentZone: zone.id,
       currentZoneLabel: zone.label,
       lightingZones: {
@@ -1096,28 +1203,95 @@ export class CoastalStreetEngine {
   private updateSimulation(dt: number, elapsed: number): void {
     this.seaUniforms.uTime.value = elapsed;
 
+    // Multi-harmonic coastal wind gust driving tree branches, mist banks, and ground leaves
+    const windGust =
+      0.75 + 0.35 * Math.sin(elapsed * 0.55) + 0.18 * Math.sin(elapsed * 1.45);
+
     // Gentle boat bobbing beside the pier
     for (const boat of this.floatingBoats) {
       boat.mesh.position.y = boat.baseY + Math.sin(elapsed * 1.15 + boat.phase) * 0.08;
       boat.mesh.rotation.z = Math.sin(elapsed * 0.85 + boat.phase) * 0.035;
     }
 
+    // Sway coastal tree branches with the wind
+    for (const tree of this.coastalTrees) {
+      for (const b of tree.branches) {
+        const swayX = Math.sin(elapsed * 1.35 + b.phase) * 0.085 * windGust;
+        const swayZ = Math.cos(elapsed * 1.05 + b.phase * 1.2) * 0.11 * windGust;
+        b.pivot.rotation.x = b.baseRotX + swayX;
+        b.pivot.rotation.z = b.baseRotZ + swayZ;
+      }
+    }
+
+    // Drift low-lying coastal mist banks
+    for (const bank of this.mistBanks) {
+      bank.mesh.position.x = bank.baseX + Math.sin(elapsed * 0.18 * bank.speed + bank.phase) * 3.8;
+      bank.mesh.position.z = bank.baseZ + Math.cos(elapsed * 0.14 * bank.speed + bank.phase) * 2.1;
+    }
+
+    // Animate wind-blown fallen leaves across wet street & courtyard
+    const leafItems = this.fallenLeaves.items;
+    for (let i = 0; i < leafItems.length; i += 1) {
+      const leaf = leafItems[i];
+      const push = leaf.speed * windGust * dt;
+      leaf.x -= push * 0.72;
+      leaf.z += push * 0.38 + Math.sin(elapsed * 1.6 + leaf.phase) * 0.14 * dt;
+
+      // Wrap leaves seamlessly inside their coastal area
+      if (i < 32) {
+        if (leaf.x < -17.4) leaf.x = -6.0;
+        if (leaf.z > 3.2) leaf.z = -13.0;
+      } else {
+        if (leaf.x < -5.5) leaf.x = 4.9;
+        if (leaf.z > 15.2) leaf.z = -19.2;
+      }
+
+      const flutter = Math.max(0, Math.sin(elapsed * 2.4 + leaf.phase)) * 0.09 * windGust;
+      leaf.rotY += dt * (1.2 + windGust * 1.4);
+      _leafDummy.position.set(leaf.x, leaf.y + flutter, leaf.z);
+      _leafDummy.rotation.set(
+        leaf.rotX + Math.sin(elapsed * 3.2 + leaf.phase) * 0.35 * flutter * 8,
+        leaf.rotY,
+        leaf.rotZ + Math.cos(elapsed * 2.8 + leaf.phase) * 0.35 * flutter * 8,
+      );
+      _leafDummy.scale.setScalar(leaf.scale);
+      _leafDummy.updateMatrix();
+      this.fallenLeaves.mesh.setMatrixAt(i, _leafDummy.matrix);
+    }
+    this.fallenLeaves.mesh.instanceMatrix.needsUpdate = true;
+
     const posAttr = this.rainMotes.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < posAttr.count; i++) {
       let y = posAttr.getY(i) + Math.sin(elapsed * 0.4 + i) * 0.003;
-      let x = posAttr.getX(i) - dt * 0.25;
+      let x = posAttr.getX(i) - dt * (0.45 * windGust);
       if (x < -19) x = 24;
       if (y < 0.3) y = 4.8;
       posAttr.setXY(i, x, y);
     }
     posAttr.needsUpdate = true;
 
+    // Optional Q/R keyboard camera rotation fallback alongside right-side touch drag
+    if (this.phase !== 'title') {
+      if (this.keysPressed.has('KeyQ')) {
+        this.addCameraDrag(-160 * dt, 0);
+      }
+      if (this.keysPressed.has('KeyR')) {
+        this.addCameraDrag(160 * dt, 0);
+      }
+    }
+
     let moveMag = 0;
-    if (this.phase === 'playing' || this.phase === 'completed') {
+    if (this.phase === 'playing' || this.phase === 'powered' || this.phase === 'completed') {
       const input = this.resolveMovementInput();
       moveMag = Math.hypot(input.x, input.y);
 
-      const step = movementStepForFrame(input, MOVE_SPEED, dt, MAX_STEP_PER_FRAME);
+      const step = movementStepRelativeToCamera(
+        input,
+        this.cameraYaw,
+        MOVE_SPEED,
+        dt,
+        MAX_STEP_PER_FRAME,
+      );
       if (step.dx !== 0 || step.dz !== 0) {
         const nextPos = stepInWorld(
           { x: this.playerPos.x, z: this.playerPos.z },
@@ -1130,7 +1304,8 @@ export class CoastalStreetEngine {
         this.playerPos.x = nextPos.x;
         this.playerPos.z = nextPos.z;
 
-        const targetYaw = Math.atan2(-input.x, input.y);
+        // Character faces movement direction only (rotating camera never spins standing character)
+        const targetYaw = Math.atan2(-step.dx, -step.dz);
         let diff = targetYaw - this.playerYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -1405,30 +1580,29 @@ export class CoastalStreetEngine {
       }
     }
 
-    // Camera framing + solid obstacle obstruction pullback
+    // Camera framing: independent 360-degree player orbit + solid obstacle pullback
     if (this.phase === 'title') {
       _camTargetPos.set(Math.sin(elapsed * 0.22) * 1.4 + 2.2, 4.6, 18.2);
       _camLookAt.set(-1.2, 1.35, 4.2);
-    } else if (this.phase === 'powered') {
-      _camTargetPos.set(this.playerPos.x + 3.6, 7.6, this.playerPos.z + 9.2);
-      _camLookAt.set(
-        THREE.MathUtils.lerp(this.playerPos.x, 2.0, 0.55),
-        1.8,
-        THREE.MathUtils.lerp(this.playerPos.z, -10.5, 0.65),
-      );
     } else {
-      const portraitOffset = this.camera.aspect < 0.75 ? 1.5 : 0;
+      const portraitDist = this.camera.aspect < 0.75 ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
+      const orbitPos = computeOrbitCameraPosition(
+        { x: this.playerPos.x, z: this.playerPos.z },
+        { yaw: this.cameraYaw, pitch: this.cameraPitch },
+        portraitDist,
+        1.45,
+      );
       const desired = resolveCameraObstruction(
         { x: this.playerPos.x, z: this.playerPos.z },
-        {
-          x: this.playerPos.x * 0.92 + 0.65,
-          y: 4.55 + portraitOffset * 0.7,
-          z: this.playerPos.z + 6.5 + portraitOffset * 1.4,
-        },
+        orbitPos,
         CAMERA_BLOCKER_COLLIDERS,
       );
-      _camTargetPos.set(desired.x, desired.y, desired.z);
-      _camLookAt.set(this.playerPos.x, 1.25, this.playerPos.z - 2.8);
+      _camTargetPos.set(desired.x, Math.max(1.0, desired.y), desired.z);
+      _camLookAt.set(
+        this.playerPos.x - Math.sin(this.cameraYaw) * 1.1,
+        1.38,
+        this.playerPos.z - Math.cos(this.cameraYaw) * 1.1,
+      );
     }
 
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTargetPos.x, 4.5, dt);

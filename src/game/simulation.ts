@@ -76,6 +76,103 @@ export function movementStepForFrame(
   return { dx, dz };
 }
 
+export const DEFAULT_CAMERA_PITCH = 0.42; // ~24 deg downward look
+export const MIN_CAMERA_PITCH = 0.14; // ~8 deg (prevents dipping underground)
+export const MAX_CAMERA_PITCH = 1.05; // ~60 deg (prevents flipping overhead)
+export const DEFAULT_CAMERA_DISTANCE = 7.4;
+export const DEFAULT_CAMERA_SENSITIVITY = 1.0;
+export const MIN_CAMERA_SENSITIVITY = 0.4;
+export const MAX_CAMERA_SENSITIVITY = 2.0;
+const BASE_YAW_RAD_PER_PX = 0.0062;
+const BASE_PITCH_RAD_PER_PX = 0.0046;
+
+export interface CameraOrbitState {
+  yaw: number;
+  pitch: number;
+}
+
+export function normalizeAngle(angleRad: number): number {
+  let a = angleRad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export function clampCameraSensitivity(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CAMERA_SENSITIVITY;
+  return Math.min(Math.max(value, MIN_CAMERA_SENSITIVITY), MAX_CAMERA_SENSITIVITY);
+}
+
+/**
+ * Applies horizontal (360-degree wrapped) and vertical (clamped) touch drag deltas
+ * to camera orbit angles without affecting character facing or movement.
+ */
+export function applyCameraOrbitDelta(
+  current: CameraOrbitState,
+  deltaX: number,
+  deltaY: number,
+  sensitivity = DEFAULT_CAMERA_SENSITIVITY,
+): CameraOrbitState {
+  const sens = clampCameraSensitivity(sensitivity);
+  const dx = Number.isFinite(deltaX) ? deltaX : 0;
+  const dy = Number.isFinite(deltaY) ? deltaY : 0;
+
+  const yaw = normalizeAngle(current.yaw - dx * BASE_YAW_RAD_PER_PX * sens);
+  const pitch = Math.min(
+    Math.max(current.pitch + dy * BASE_PITCH_RAD_PER_PX * sens, MIN_CAMERA_PITCH),
+    MAX_CAMERA_PITCH,
+  );
+  return { yaw, pitch };
+}
+
+/**
+ * Computes movement delta on the XZ plane relative to camera yaw.
+ * Forward joystick (+y) walks toward where the camera faces; right (+x) walks right.
+ * At cameraYaw=0, matches world-axis movementStepForFrame identically.
+ */
+export function movementStepRelativeToCamera(
+  input: MoveInput,
+  cameraYaw: number,
+  speed = MOVE_SPEED,
+  deltaSec = 0,
+  maxStep = MAX_STEP_PER_FRAME,
+): { dx: number; dz: number } {
+  const local = movementStepForFrame(input, speed, deltaSec, maxStep);
+  if (local.dx === 0 && local.dz === 0) {
+    return local;
+  }
+
+  // Forward unit vector at yaw=0 is (0, -1). Rotating by cameraYaw around +Y:
+  // forward = (-sin(yaw), -cos(yaw)), right = (cos(yaw), -sin(yaw))
+  const rightAmt = local.dx;
+  const forwardAmt = -local.dz;
+  const sinY = Math.sin(cameraYaw);
+  const cosY = Math.cos(cameraYaw);
+
+  return {
+    dx: rightAmt * cosY - forwardAmt * sinY,
+    dz: -rightAmt * sinY - forwardAmt * cosY,
+  };
+}
+
+/**
+ * Computes the desired 3rd-person orbit camera position behind the player.
+ */
+export function computeOrbitCameraPosition(
+  playerPos: Point2D,
+  orbit: CameraOrbitState,
+  distance = DEFAULT_CAMERA_DISTANCE,
+  targetHeight = 1.45,
+): { x: number; y: number; z: number } {
+  const horizontalDist = Math.cos(orbit.pitch) * distance;
+  const verticalOffset = Math.sin(orbit.pitch) * distance;
+  return {
+    x: playerPos.x + Math.sin(orbit.yaw) * horizontalDist,
+    y: Math.max(1.05, targetHeight + verticalOffset),
+    z: playerPos.z + Math.cos(orbit.yaw) * horizontalDist,
+  };
+}
+
 /**
  * Contract 2: clampToStreet_keepsPointInsidePlayableBounds
  * Clamps any point strictly inside playable street bounds.

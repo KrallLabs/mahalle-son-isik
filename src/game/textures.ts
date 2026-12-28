@@ -9,6 +9,7 @@ export interface ProceduralTexturePack {
   woodMap: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   lightPool: THREE.CanvasTexture;
+  mistPuff: THREE.CanvasTexture;
   skyBackdrop: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -291,6 +292,11 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     'rgba(245, 158, 11, 0.22)',
     'rgba(245, 158, 11, 0)',
   );
+  const mistPuff = makeRadialGradientTexture(
+    'rgba(128, 162, 184, 0.34)',
+    'rgba(82, 116, 138, 0.16)',
+    'rgba(16, 36, 52, 0)',
+  );
   const skyBackdrop = makeSkyBackdrop();
 
   return {
@@ -302,6 +308,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     woodMap,
     contactShadow,
     lightPool,
+    mistPuff,
     skyBackdrop,
     dispose: () => {
       cobbleMap.dispose();
@@ -312,6 +319,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
       woodMap.dispose();
       contactShadow.dispose();
       lightPool.dispose();
+      mistPuff.dispose();
       skyBackdrop.dispose();
     },
   };

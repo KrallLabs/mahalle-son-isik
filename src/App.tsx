@@ -6,11 +6,31 @@ import {
   startBackendRun,
 } from './game/api';
 import { CoastalStreetEngine } from './game/engine';
-import { MAX_LIGHT_ENERGY } from './game/simulation';
-import { GameSnapshot, MoveInput } from './game/types';
+import {
+  DEFAULT_CAMERA_PITCH,
+  DEFAULT_CAMERA_SENSITIVITY,
+  MAX_LIGHT_ENERGY,
+} from './game/simulation';
+import { CharacterGender, GameSnapshot, MoveInput } from './game/types';
+
+const GENDER_STORAGE_KEY = 'mahalle_son_isik_gender';
+
+function loadSavedGender(): CharacterGender {
+  try {
+    const val = window.localStorage.getItem(GENDER_STORAGE_KEY);
+    return val === 'female' ? 'female' : 'male';
+  } catch {
+    return 'male';
+  }
+}
 
 const INITIAL_SNAPSHOT: GameSnapshot = {
   phase: 'title',
+  characterGender: 'male',
+  completionDismissed: false,
+  cameraYaw: 0,
+  cameraPitch: DEFAULT_CAMERA_PITCH,
+  cameraSensitivity: DEFAULT_CAMERA_SENSITIVITY,
   currentZone: 'street',
   currentZoneLabel: 'Sahil Sokağı',
   lightingZones: {
@@ -100,6 +120,10 @@ export const App: React.FC = () => {
       },
     });
     engineRef.current = engine;
+    const savedGender = loadSavedGender();
+    if (savedGender !== 'male') {
+      engine.setCharacterGender(savedGender);
+    }
 
     return () => {
       engine.dispose();
@@ -139,8 +163,29 @@ export const App: React.FC = () => {
     beginRunTracking();
   }, [beginRunTracking]);
 
+  const handleSelectGender = useCallback((gender: CharacterGender) => {
+    try {
+      window.localStorage.setItem(GENDER_STORAGE_KEY, gender);
+    } catch {
+      // Ignore storage failures in private browsing modes
+    }
+    engineRef.current?.setCharacterGender(gender);
+  }, []);
+
   const handleMove = useCallback((input: MoveInput) => {
     engineRef.current?.setTouchMove(input);
+  }, []);
+
+  const handleCameraDrag = useCallback((deltaX: number, deltaY: number) => {
+    engineRef.current?.addCameraDrag(deltaX, deltaY);
+  }, []);
+
+  const handleCameraSensitivityChange = useCallback((value: number) => {
+    engineRef.current?.setCameraSensitivity(value);
+  }, []);
+
+  const handleDismissCompletion = useCallback(() => {
+    engineRef.current?.dismissCompletion();
   }, []);
 
   const handleToggleLantern = useCallback(() => {
@@ -166,7 +211,11 @@ export const App: React.FC = () => {
         snapshot={snapshot}
         onStart={handleStart}
         onRestart={handleRestart}
+        onSelectGender={handleSelectGender}
+        onDismissCompletion={handleDismissCompletion}
         onMove={handleMove}
+        onCameraDrag={handleCameraDrag}
+        onCameraSensitivityChange={handleCameraSensitivityChange}
         onToggleLantern={handleToggleLantern}
         onLanternFocus={handleLanternFocus}
         onActivateGenerator={handleActivateGenerator}
