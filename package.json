@@ -7,11 +7,16 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && tsc -p tsconfig.server.json",
+    "build:android:web": "vite build --base=./",
+    "android:sync": "npm run build:android:web && (test -d android || npx cap add android) && npx cap sync android",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "test": "tsx --test tests/game/contracts.test.ts tests/game/world_expansion.test.ts tests/game/controls_and_camera.test.ts tests/game/generator_puzzle.test.ts tests/game/node_puzzles.test.ts tests/game/house_lighting.test.ts"
   },
   "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/cli": "8.7.2",
+    "@capacitor/core": "8.7.2",
     "express": "^4.21.2",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",

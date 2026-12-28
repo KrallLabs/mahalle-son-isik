@@ -11,9 +11,9 @@ Başarılı koşunun `Artifacts` bölümünde `mahalle-son-isik-debug-apk` adlı
 ```bash
 npm install
 npm run build:android:web
-npx cap add android
-npx cap sync android
+npm run android:sync
 cd android
+chmod +x gradlew
 ./gradlew assembleDebug
 ```
 
@@ -23,7 +23,8 @@ Mevcut istemci `/api/runs` ve ilişkili uç noktalarına aynı origin üzerinden
 
 ## Kapsam
 
-- Capacitor 9; Android debug APK.
+- Capacitor 8.7.2 (Node 22+ ve Java 21 uyumlu); Android debug APK.
+- Vite Android paketi `--base=./` ile göreli dosya yolları kullanacak şekilde `dist/client` altına üretilir.
 - Release imzalama, Play Store yayını, ücretli servis veya ücretli runner yapılandırılmaz.
 - iOS hedefi kapsam dışına çıkarılmaz; bu workflow yalnızca Android paketini üretir.
 - APK ancak GitHub Actions koşusu tamamlanıp artifact oluştuğunda **oluşturuldu** sayılır.
