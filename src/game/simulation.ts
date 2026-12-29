@@ -7,11 +7,6 @@ export const MAX_FRAME_DELTA_SEC = 0.05;
 export const MAX_STEP_PER_FRAME = 0.35;
 export const MAX_COLLISION_SUBSTEP = 0.18;
 
-export const MAX_LIGHT_ENERGY = 100;
-export const LIGHT_DRAIN_NORMAL_PER_SEC = 2.0;
-export const LIGHT_DRAIN_FOCUSED_PER_SEC = 4.8;
-export const LIGHT_RECHARGE_OFF_PER_SEC = 11.5;
-
 export const LANTERN_REVEAL_RADIUS_NORMAL = 5.8;
 export const LANTERN_REVEAL_RADIUS_FOCUSED = 8.4;
 export const NODE_INTERACT_RADIUS = 2.5;
@@ -364,52 +359,54 @@ export function canActivateGenerator(
   return dist <= interactDist;
 }
 
-/**
- * Contract 5: drainLight_reachesZeroAndStops
- * Drains lantern energy while lit, stops strictly at 0 (never negative),
- * and stops draining when the lantern is turned off.
- */
-export function drainLight(
-  currentEnergy: number,
-  isLanternOn: boolean,
-  isFocused: boolean,
-  deltaSec: number,
-): number {
-  const clamped = Number.isFinite(currentEnergy)
-    ? Math.min(Math.max(currentEnergy, 0), MAX_LIGHT_ENERGY)
-    : 0;
-
-  if (!isLanternOn || clamped === 0) {
-    return clamped;
-  }
-
-  const dt = safeDelta(deltaSec);
-  if (dt === 0) {
-    return clamped;
-  }
-
-  const rate = isFocused ? LIGHT_DRAIN_FOCUSED_PER_SEC : LIGHT_DRAIN_NORMAL_PER_SEC;
-  const next = clamped - rate * dt;
-  return next <= 0 ? 0 : next;
+export interface LanternBasicState {
+  on: boolean;
+  focused: boolean;
 }
 
 /**
- * Gentle, non-punishing lantern recharge when closed (no forced wait timers or paid refills).
+ * Basic Anı Feneri state step: zero battery/energy drain, zero recharge,
+ * zero cooldown, and never shuts off automatically regardless of elapsed time.
  */
-export function rechargeLight(
-  currentEnergy: number,
+export function stepLanternBasicState(
+  state: LanternBasicState,
   deltaSec: number,
-  bonusMultiplier = 1,
-): number {
-  const clamped = Number.isFinite(currentEnergy)
-    ? Math.min(Math.max(currentEnergy, 0), MAX_LIGHT_ENERGY)
-    : 0;
-  const dt = safeDelta(deltaSec);
-  if (dt === 0 || clamped >= MAX_LIGHT_ENERGY) {
-    return clamped;
-  }
-  const next = clamped + LIGHT_RECHARGE_OFF_PER_SEC * Math.max(1, bonusMultiplier) * dt;
-  return next >= MAX_LIGHT_ENERGY ? MAX_LIGHT_ENERGY : next;
+): LanternBasicState {
+  safeDelta(deltaSec);
+  const on = Boolean(state.on);
+  return {
+    on,
+    focused: on && Boolean(state.focused),
+  };
+}
+
+/**
+ * Toggles the Anı Feneri directly on/off with no energy gate or cooldown.
+ * Turning the lantern off cleanly resets focus.
+ */
+export function toggleLanternBasicState(
+  state: LanternBasicState,
+  nextOn: boolean,
+): LanternBasicState {
+  const on = Boolean(nextOn);
+  return {
+    on,
+    focused: on && Boolean(state.focused),
+  };
+}
+
+/**
+ * Updates Anı Feneri focus state; focus is only active while the lantern is on.
+ */
+export function setLanternBasicFocus(
+  state: LanternBasicState,
+  focused: boolean,
+): LanternBasicState {
+  const on = Boolean(state.on);
+  return {
+    on,
+    focused: on && Boolean(focused),
+  };
 }
 
 /**

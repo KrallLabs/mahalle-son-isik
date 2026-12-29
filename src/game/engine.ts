@@ -6,16 +6,18 @@ import {
   CoastalHouseRig,
   CoastalTreeRig,
   createBrokenFence,
+  createCableSpool,
+  createCoastalBench,
   createCoastalHouse,
   createCoastalTree,
   createCrateAndBarrelCluster,
   createExplorerCharacter,
-  createExposedCableStub,
   createFallenLeaves,
   createFallenPlanksCluster,
   createFishingBoat,
   createGenerator,
   createHouseWallJunctionBox,
+  createLighthouse,
   createLockedHouse,
   createMistBanks,
   createPerimeterStoneWall,
@@ -26,17 +28,19 @@ import {
   createRoadsideAccessBox,
   createRopeOrNetPile,
   createRubbleCluster,
+  createStorageShed,
   createStreetLamp,
   createUtilityPole,
   ExplorerRig,
-  ExposedCableStubRig,
   FallenLeavesRig,
   GeneratorRig,
+  LighthouseRig,
   LockedHouseRig,
   MistBankItem,
   PierLampRig,
   StreetLampRig,
 } from './models';
+import { CableRouteSystem } from './cableRoute';
 import {
   clueIdForNodeId,
   GeneratorPuzzle,
@@ -52,7 +56,23 @@ import {
   NodePuzzleController,
   RouteNodeId,
 } from './nodePuzzles';
+import {
+  ActiveTraceInspectTarget,
+  FieldNotebook,
+  NotebookLoggedNotice,
+  selectInspectableTrace,
+} from './fieldNotebook';
+import { evaluateElectricalLanternReading } from './electricalMemoryAdapter';
+import { HumanMemoryController } from './humanMemory';
+import { HumanMemoryRig } from './humanMemoryRig';
+import {
+  cycleContextualLayer,
+  LanternLayerId,
+  resolveContextualLayer,
+} from './memoryLantern';
 import { PhysicalMemoryTrace } from './physicalMemoryTrace';
+import { getSpatialMemoryAnchor, SpatialMemoryController } from './spatialMemory';
+import { SpatialMemoryRig } from './spatialMemoryRig';
 import {
   clearPuzzleRecord,
   loadPuzzleRecord,
@@ -66,29 +86,32 @@ import {
   DEFAULT_CAMERA_DISTANCE,
   DEFAULT_CAMERA_PITCH,
   DEFAULT_CAMERA_SENSITIVITY,
-  drainLight,
   GENERATOR_INTERACT_DIST,
   isRunReadyToExtract,
   LANTERN_REVEAL_RADIUS_FOCUSED,
   LANTERN_REVEAL_RADIUS_NORMAL,
   MAX_FRAME_DELTA_SEC,
-  MAX_LIGHT_ENERGY,
   MAX_STEP_PER_FRAME,
   MOVE_SPEED,
   movementStepRelativeToCamera,
   NODE_INTERACT_RADIUS,
   PLAYER_RADIUS,
-  rechargeLight,
   RouteNodeState,
+  setLanternBasicFocus,
   stepInWorld,
+  stepLanternBasicState,
+  toggleLanternBasicState,
 } from './simulation';
 import { createProceduralTextures, ProceduralTexturePack } from './textures';
 import { CharacterGender, GamePhase, GameSnapshot, MoveInput, RouteNodeStatus } from './types';
 import {
   CAMERA_BLOCKER_COLLIDERS,
+  ENTERABLE_HOUSE_SPECS,
   GENERATOR_POS,
   getZoneAt,
   HERO_STREETLAMP_POS,
+  LIGHTHOUSE_CENTER,
+  LIGHTHOUSE_INTERIOR_BOUNDS,
   LOCKED_HOUSE_CENTER,
   PIER_LAMP_POSITIONS,
   PLAYER_SPAWN,
@@ -138,121 +161,6 @@ function detectSoftwareGl(): boolean {
   return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
 }
 
-/**
- * Main cable shader: strictly hidden (alpha = 0) when outside lantern radius
- * or when the lantern is off, unless generator power pulse is actively flowing.
- */
-function createLanternCableMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uLanternPos: { value: new THREE.Vector3(0, 1, 10) },
-      uRevealRadius: { value: LANTERN_REVEAL_RADIUS_NORMAL },
-      uLanternActive: { value: 1 },
-      uTime: { value: 0 },
-      uPowerProgress: { value: 0 },
-      uPowerActive: { value: 0 },
-    },
-    vertexShader: `
-      varying vec3 vWorldPos;
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPos = worldPos.xyz;
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uLanternPos;
-      uniform float uRevealRadius;
-      uniform float uLanternActive;
-      uniform float uTime;
-      uniform float uPowerProgress;
-      uniform float uPowerActive;
-
-      varying vec3 vWorldPos;
-      varying vec2 vUv;
-
-      void main() {
-        float dist = distance(vWorldPos, uLanternPos);
-        float reveal = (1.0 - smoothstep(uRevealRadius * 0.28, uRevealRadius, dist)) * uLanternActive;
-
-        // Distinct Kehribar Sarı (amber) sheath with subtle dashed band pattern for color-blind clarity
-        float shimmer = 0.84 + 0.16 * sin(vUv.x * 24.0 - uTime * 2.0);
-        float dashBand = smoothstep(0.15, 0.55, sin(vUv.x * 160.0));
-        vec3 amberBase = vec3(0.86, 0.58, 0.14);
-        vec3 amberBand = vec3(0.96, 0.78, 0.36);
-        vec3 unpoweredColor = mix(amberBase * 0.72, amberBand, dashBand * 0.58 * shimmer);
-
-        float distFromGen = 1.0 - vUv.x;
-        float poweredMask = uPowerActive * (1.0 - smoothstep(uPowerProgress - 0.06, uPowerProgress + 0.02, distFromGen));
-        float pulseHead = uPowerActive * exp(-pow((distFromGen - uPowerProgress) * 18.0, 2.0));
-        vec3 poweredColor = mix(amberBase, amberBand, 0.55 + 0.25 * sin(vUv.x * 20.0 - uTime * 4.2));
-
-        vec3 finalColor = mix(unpoweredColor, poweredColor * 1.1, poweredMask);
-        finalColor += amberBand * pulseHead * 1.1;
-
-        float alpha = max(reveal * 0.82, poweredMask * 0.92);
-        if (alpha < 0.01) discard;
-        gl_FragColor = vec4(finalColor, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-  });
-}
-
-/**
- * Generator-to-streetlamp feed cable shader: strictly hidden (alpha = 0)
- * outside lantern light or when lantern is turned off until energized.
- */
-function createLampFeedCableMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uLanternPos: { value: new THREE.Vector3(0, 1, 10) },
-      uRevealRadius: { value: LANTERN_REVEAL_RADIUS_NORMAL },
-      uLanternActive: { value: 1 },
-      uTime: { value: 0 },
-      uFeedProgress: { value: 0 },
-    },
-    vertexShader: `
-      varying vec3 vWorldPos;
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPos = worldPos.xyz;
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uLanternPos;
-      uniform float uRevealRadius;
-      uniform float uLanternActive;
-      uniform float uTime;
-      uniform float uFeedProgress;
-
-      varying vec3 vWorldPos;
-      varying vec2 vUv;
-
-      void main() {
-        float dist = distance(vWorldPos, uLanternPos);
-        float reveal = (1.0 - smoothstep(uRevealRadius * 0.28, uRevealRadius, dist)) * uLanternActive;
-        float feedMask = step(0.005, uFeedProgress) * (1.0 - smoothstep(uFeedProgress - 0.08, uFeedProgress + 0.02, vUv.x));
-
-        vec3 amberDim = vec3(0.82, 0.56, 0.16);
-        vec3 warmCol = vec3(1.0, 0.8, 0.34) * (0.95 + 0.15 * sin(uTime * 6.0));
-        vec3 col = mix(amberDim, warmCol, feedMask);
-        float alpha = max(reveal * 0.88, feedMask);
-        if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-  });
-}
-
 export class CoastalStreetEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: EngineCallbacks;
@@ -272,27 +180,20 @@ export class CoastalStreetEngine {
   private readonly lockedHouse!: LockedHouseRig;
   private readonly pierLamps: PierLampRig[] = [];
   private readonly backdropHouses: CoastalHouseRig[] = [];
+  private lighthouse!: LighthouseRig;
   private readonly coastalTrees: CoastalTreeRig[] = [];
   private readonly mistBanks: MistBankItem[] = [];
   private readonly fallenLeaves: FallenLeavesRig;
   private readonly floatingBoats: Array<{ mesh: THREE.Group; baseY: number; phase: number }> = [];
-  private readonly mainCableMat: THREE.ShaderMaterial;
-  private readonly feedCableMat: THREE.ShaderMaterial;
-  private readonly stubItems: Array<{
-    stage: number; // 1 = leg1 (after node1), 2 = leg2 (after node2), 3 = leg3 (after node3), 4 = generator feed
-    orderInStage: number;
-    pos: THREE.Vector3;
-    mat: THREE.MeshStandardMaterial;
-    glowLevel: number;
-    rig: ExposedCableStubRig;
-  }> = [];
-  private stageUnlockedAt: [number | null, number | null, number | null, number | null] = [
-    null,
-    null,
-    null,
-    null,
-  ];
+  private readonly cableRoute: CableRouteSystem;
+  private lanternRevealRadius = LANTERN_REVEAL_RADIUS_NORMAL;
+  private lanternActiveFloat = 1;
   private readonly memoryTrace: PhysicalMemoryTrace;
+  private readonly notebook = new FieldNotebook();
+  private readonly spatialMemory = new SpatialMemoryController();
+  private readonly spatialMemoryRig: SpatialMemoryRig;
+  private readonly humanMemory = new HumanMemoryController();
+  private readonly humanMemoryRig: HumanMemoryRig;
   private readonly puzzle = new GeneratorPuzzle();
   private readonly nodePuzzles = new NodePuzzleController();
   private readonly houseLighting = new HouseLightingSequence();
@@ -320,7 +221,10 @@ export class CoastalStreetEngine {
 
   private lanternOn = true;
   private lanternFocused = false;
-  private lightEnergy = MAX_LIGHT_ENERGY;
+  private lanternLayerOverride: LanternLayerId | null = null;
+  private activeInspectTarget: ActiveTraceInspectTarget | null = null;
+  private lastLoggedNotice: NotebookLoggedNotice | null = null;
+  private noticeTimerSec = 0;
   private nearGenerator = false;
   private canActivateGen = false;
   private nearBarrier = false;
@@ -367,10 +271,10 @@ export class CoastalStreetEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#0c1e2c');
-    this.scene.fog = new THREE.FogExp2('#102636', 0.031);
+    this.scene.fog = new THREE.FogExp2('#102636', 0.025);
 
     const aspect = (container.clientWidth || 390) / (container.clientHeight || 844);
-    this.camera = new THREE.PerspectiveCamera(aspect < 0.75 ? 58 : 48, aspect, 0.1, 190);
+    this.camera = new THREE.PerspectiveCamera(aspect < 0.75 ? 58 : 48, aspect, 0.1, 220);
 
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.environmentTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -378,8 +282,12 @@ export class CoastalStreetEngine {
     pmremGenerator.dispose();
 
     this.textures = createProceduralTextures(this.renderer);
-    this.mainCableMat = createLanternCableMaterial();
-    this.feedCableMat = createLampFeedCableMaterial();
+    this.cableRoute = new CableRouteSystem();
+    this.scene.add(this.cableRoute.root);
+    this.spatialMemoryRig = new SpatialMemoryRig();
+    this.scene.add(this.spatialMemoryRig.root);
+    this.humanMemoryRig = new HumanMemoryRig();
+    this.scene.add(this.humanMemoryRig.root);
 
     this.setupLighting();
     this.buildSkyAndSea();
@@ -390,7 +298,7 @@ export class CoastalStreetEngine {
     this.buildNaturalObstacles();
     this.buildTreesAndFog();
 
-    this.fallenLeaves = createFallenLeaves(110);
+    this.fallenLeaves = createFallenLeaves(180);
     this.scene.add(this.fallenLeaves.mesh);
 
     this.explorer = createExplorerCharacter(this.textures, this.characterGender);
@@ -445,11 +353,11 @@ export class CoastalStreetEngine {
     moon.castShadow = !this.isSoftwareGl;
     moon.shadow.mapSize.set(1024, 1024);
     moon.shadow.camera.near = 2;
-    moon.shadow.camera.far = 85;
-    moon.shadow.camera.left = -28;
-    moon.shadow.camera.right = 28;
-    moon.shadow.camera.top = 28;
-    moon.shadow.camera.bottom = -28;
+    moon.shadow.camera.far = 110;
+    moon.shadow.camera.left = -40;
+    moon.shadow.camera.right = 40;
+    moon.shadow.camera.top = 40;
+    moon.shadow.camera.bottom = -40;
     moon.shadow.bias = -0.0005;
     moon.shadow.normalBias = 0.03;
     this.scene.add(moon);
@@ -470,7 +378,7 @@ export class CoastalStreetEngine {
     const sky = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(sky);
 
-    const seaGeo = new THREE.PlaneGeometry(210, 210, 36, 36);
+    const seaGeo = new THREE.PlaneGeometry(240, 240, 36, 36);
     seaGeo.rotateX(-Math.PI / 2);
     const seaMat = new THREE.MeshStandardMaterial({
       color: '#0b2434',
@@ -490,7 +398,7 @@ export class CoastalStreetEngine {
       );
     };
     const sea = new THREE.Mesh(seaGeo, seaMat);
-    sea.position.set(36, -1.25, -14);
+    sea.position.set(42, -1.25, -14);
     this.scene.add(sea);
 
     // Distant coastal cliffs/headlands framing the horizon
@@ -500,10 +408,11 @@ export class CoastalStreetEngine {
       metalness: 0.0,
     });
     const hillSpecs: Array<[number, number, number, number, number]> = [
-      [48, -58, 26, 12, 20],
-      [68, -28, 18, 9, 26],
-      [-34, -44, 28, 14, 24],
-      [-14, -68, 36, 11, 18],
+      [56, -66, 28, 12, 22],
+      [74, -26, 20, 9, 28],
+      [-42, -52, 30, 14, 24],
+      [-14, -74, 40, 11, 18],
+      [-44, 24, 24, 10, 22],
     ];
     for (const [x, z, rx, ry, rz] of hillSpecs) {
       const hill = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 1), cliffMat);
@@ -514,8 +423,7 @@ export class CoastalStreetEngine {
   }
 
   private buildNeighborhoodSurfaces(): void {
-    // Zone A — Coastal street wet cobblestone deck
-    const streetGeo = new THREE.BoxGeometry(12.2, 1.35, 38.2);
+    // Zone A — Extended coastal street wet cobblestone deck (z = -29.0 .. +25.6)
     const streetMat = new THREE.MeshStandardMaterial({
       map: this.textures.cobbleMap,
       roughnessMap: this.textures.cobbleRoughness,
@@ -525,14 +433,33 @@ export class CoastalStreetEngine {
       roughness: 0.72,
       metalness: 0.18,
     });
-    const street = new THREE.Mesh(streetGeo, streetMat);
-    street.position.set(-0.3, -0.675, -2.1);
+    const street = new THREE.Mesh(new THREE.BoxGeometry(12.2, 1.35, 54.6), streetMat);
+    street.position.set(-0.3, -0.675, -1.7);
     street.receiveShadow = true;
     this.scene.add(street);
 
-    // Ground backdrop extending far west behind the courtyard
+    // North Fisherman's Depot Yard stone apron (x = -19.2 .. -5.6, z = -29.0 .. -17.6)
+    const apronMat = new THREE.MeshStandardMaterial({
+      map: this.textures.cobbleMap,
+      roughnessMap: this.textures.cobbleRoughness,
+      color: '#7d94a3',
+      roughness: 0.86,
+      metalness: 0.08,
+    });
+    const northYard = new THREE.Mesh(new THREE.BoxGeometry(13.6, 1.32, 11.4), apronMat);
+    northYard.position.set(-12.4, -0.66, -23.3);
+    northYard.receiveShadow = true;
+    this.scene.add(northYard);
+
+    // South Coastal Plaza stone apron (x = -16.8 .. -5.6, z = +16.4 .. +25.6)
+    const southPlaza = new THREE.Mesh(new THREE.BoxGeometry(11.2, 1.32, 9.2), apronMat);
+    southPlaza.position.set(-11.2, -0.66, 21.0);
+    southPlaza.receiveShadow = true;
+    this.scene.add(southPlaza);
+
+    // Ground backdrop extending far west behind expanded courtyard and yards
     const westGround = new THREE.Mesh(
-      new THREE.PlaneGeometry(54, 90),
+      new THREE.PlaneGeometry(78, 120),
       new THREE.MeshStandardMaterial({
         color: '#0b1822',
         roughness: 0.95,
@@ -540,7 +467,7 @@ export class CoastalStreetEngine {
       }),
     );
     westGround.rotation.x = -Math.PI / 2;
-    westGround.position.set(-34, -0.14, -6);
+    westGround.position.set(-42, -0.14, -4);
     this.scene.add(westGround);
 
     // East coastal curbs (interrupted cleanly where the pier connects: z = -9.9..-4.5)
@@ -549,37 +476,72 @@ export class CoastalStreetEngine {
       roughness: 0.78,
       metalness: 0.08,
     });
-    const southEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 21.4), curbMat);
-    southEastCurb.position.set(5.9, 0.17, 6.2);
+    const southEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 30.2), curbMat);
+    southEastCurb.position.set(5.9, 0.17, 10.6);
     southEastCurb.castShadow = true;
     southEastCurb.receiveShadow = true;
     this.scene.add(southEastCurb);
 
-    const northEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 11.4), curbMat);
-    northEastCurb.position.set(5.9, 0.17, -15.6);
+    const northEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 19.2), curbMat);
+    northEastCurb.position.set(5.9, 0.17, -19.5);
     northEastCurb.castShadow = true;
     northEastCurb.receiveShadow = true;
     this.scene.add(northEastCurb);
 
-    const northCurb = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.34, 0.65), curbMat);
-    northCurb.position.set(-0.3, 0.17, -21.2);
+    // North seawall curb spanning street + north_yard
+    const northCurb = new THREE.Mesh(new THREE.BoxGeometry(25.4, 0.34, 0.65), curbMat);
+    northCurb.position.set(-6.5, 0.17, -29.0);
     northCurb.castShadow = true;
     northCurb.receiveShadow = true;
     this.scene.add(northCurb);
 
+    // South plaza & street edge stone curb
+    const southCurb = new THREE.Mesh(new THREE.BoxGeometry(23.0, 0.34, 0.65), curbMat);
+    southCurb.position.set(-5.3, 0.17, 25.6);
+    southCurb.castShadow = true;
+    southCurb.receiveShadow = true;
+    this.scene.add(southCurb);
+
+    // Low perimeter stone walls framing north_yard west edge (split with open archway to house_north)
+    const northYardWestWallN = createPerimeterStoneWall(3.9, 1.45, this.textures);
+    northYardWestWallN.rotation.y = Math.PI / 2;
+    northYardWestWallN.position.set(-19.2, 0, -27.05);
+    this.scene.add(northYardWestWallN);
+
+    const northYardWestWallS = createPerimeterStoneWall(4.9, 1.45, this.textures);
+    northYardWestWallS.rotation.y = Math.PI / 2;
+    northYardWestWallS.position.set(-19.2, 0, -20.05);
+    this.scene.add(northYardWestWallS);
+
+    const southPlazaWestWall = createPerimeterStoneWall(9.2, 1.45, this.textures);
+    southPlazaWestWall.rotation.y = Math.PI / 2;
+    southPlazaWestWall.position.set(-16.8, 0, 21.0);
+    this.scene.add(southPlazaWestWall);
+
+    // Cobblestone porch walkways connecting street/yards straight to each enterable house door
+    const addWalkway = (cx: number, cz: number, w: number, d: number) => {
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(w, 0.28, d), apronMat);
+      slab.position.set(cx, -0.14, cz);
+      slab.receiveShadow = true;
+      this.scene.add(slab);
+    };
+    addWalkway(-8.0, 12.0, 5.2, 3.2); // street -> house_south door
+    addWalkway(-19.75, -23.8, 3.2, 3.0); // north_yard -> house_north door
+    addWalkway(-26.55, -5.0, 3.4, 3.2); // west garden -> house_west door
+
     // Shoreline bollards (skip pier walkway opening!)
-    for (const z of [14.5, 8.6, -12.0, -18.0]) {
+    for (const z of [23.2, 14.5, 8.6, -12.0, -18.0, -24.5]) {
       const bollard = createPierBollard();
       bollard.position.set(5.45, 0, z);
       this.scene.add(bollard);
     }
 
-    // Backdrop neighboring houses outside the walkable courtyard (framing skyline)
+    // Backdrop neighboring houses outside the expanded walkable perimeter (framing skyline)
     // Index order maps to BACKDROP_HOUSE_IDS: house_south, house_north, house_west
     const backdropConfigs: Array<[number, number, number, number, number, string, boolean]> = [
-      [-11.2, 11.6, 6.2, 7.2, 5.2, '#627885', true],
-      [-11.6, -20.6, 6.4, 6.6, 5.0, '#5a6f7c', true],
-      [-23.2, -4.6, 6.6, 8.2, 6.0, '#566c7a', false],
+      [-13.4, 12.0, 6.2, 7.2, 5.2, '#627885', true],
+      [-24.2, -23.8, 6.4, 6.6, 5.0, '#5a6f7c', true],
+      [-31.2, -5.0, 6.6, 8.2, 6.0, '#566c7a', false],
     ];
     for (const [x, z, w, d, h, tint, withSpill] of backdropConfigs) {
       const houseRig = createCoastalHouse(w, d, h, tint, this.textures, false, withSpill);
@@ -590,7 +552,7 @@ export class CoastalStreetEngine {
   }
 
   private buildLockedHouseZone(): LockedHouseRig {
-    // Zone B — Courtyard & walkable perimeter ground flush with street
+    // Zone B — Expanded courtyard & west back garden flush with street (x=-25.8..-5.6, z=-18.8..7.4)
     const courtyardMat = new THREE.MeshStandardMaterial({
       map: this.textures.cobbleMap,
       roughnessMap: this.textures.cobbleRoughness,
@@ -598,23 +560,29 @@ export class CoastalStreetEngine {
       roughness: 0.84,
       metalness: 0.08,
     });
-    const courtyard = new THREE.Mesh(new THREE.BoxGeometry(12.6, 1.32, 18.8), courtyardMat);
-    courtyard.position.set(-12.1, -0.66, -5.0);
+    const courtyard = new THREE.Mesh(new THREE.BoxGeometry(20.2, 1.32, 26.2), courtyardMat);
+    courtyard.position.set(-15.7, -0.66, -5.7);
     courtyard.receiveShadow = true;
     this.scene.add(courtyard);
 
-    // Outer courtyard stone perimeter walls (west, north, south — east stays widely open!)
-    const westWall = createPerimeterStoneWall(18.8, 1.55, this.textures);
-    westWall.rotation.y = Math.PI / 2;
-    westWall.position.set(-18.4, 0, -5.0);
-    this.scene.add(westWall);
+    // West courtyard stone perimeter wall split around archway leading to enterable house_west (z: -6.5..-3.5)
+    const westWallN = createPerimeterStoneWall(12.3, 1.55, this.textures);
+    westWallN.rotation.y = Math.PI / 2;
+    westWallN.position.set(-25.8, 0, -12.65);
+    this.scene.add(westWallN);
 
-    const northWall = createPerimeterStoneWall(12.6, 1.5, this.textures);
-    northWall.position.set(-12.1, 0, -14.4);
-    this.scene.add(northWall);
+    const westWallS = createPerimeterStoneWall(10.9, 1.55, this.textures);
+    westWallS.rotation.y = Math.PI / 2;
+    westWallS.position.set(-25.8, 0, 1.95);
+    this.scene.add(westWallS);
 
-    const southWall = createPerimeterStoneWall(12.6, 1.5, this.textures);
-    southWall.position.set(-12.1, 0, 4.4);
+    // Partial north wall closing only the far-west garden flank beyond north_yard
+    const northWestWall = createPerimeterStoneWall(7.0, 1.5, this.textures);
+    northWestWall.position.set(-22.3, 0, -18.8);
+    this.scene.add(northWestWall);
+
+    const southWall = createPerimeterStoneWall(20.2, 1.5, this.textures);
+    southWall.position.set(-15.7, 0, 7.4);
     this.scene.add(southWall);
 
     const lockedHouse = createLockedHouse(5.2, 6.4, 4.6, this.textures);
@@ -648,6 +616,17 @@ export class CoastalStreetEngine {
     boatSouth.rotation.y = -Math.PI * 0.56;
     this.scene.add(boatSouth);
     this.floatingBoats.push({ mesh: boatSouth, baseY: -1.12, phase: 2.1 });
+
+    const boatOuter = createFishingBoat('#46666d', false);
+    boatOuter.position.set(34.4, -1.12, -12.6);
+    boatOuter.rotation.y = Math.PI * 0.14;
+    this.scene.add(boatOuter);
+    this.floatingBoats.push({ mesh: boatOuter, baseY: -1.12, phase: 3.4 });
+
+    // Coastal Lighthouse (Deniz Feneri) perched east of pier_end via stone causeway
+    this.lighthouse = createLighthouse(this.textures);
+    this.lighthouse.root.position.set(LIGHTHOUSE_CENTER.x, 0, LIGHTHOUSE_CENTER.z);
+    this.scene.add(this.lighthouse.root);
   }
 
   private buildUtilityLines(): void {
@@ -706,6 +685,15 @@ export class CoastalStreetEngine {
         case 'beached_boat':
           mesh = createFishingBoat('#5b4634', true);
           break;
+        case 'storage_shed':
+          mesh = createStorageShed(obs.width, obs.depth, obs.height, this.textures);
+          break;
+        case 'cable_spool':
+          mesh = createCableSpool(obs.width, obs.depth, this.textures);
+          break;
+        case 'coastal_bench':
+          mesh = createCoastalBench(obs.width, obs.depth, this.textures);
+          break;
         default:
           // locked_house, generator, street_lamp, pier_lamp built via specialized rigs
           break;
@@ -718,16 +706,20 @@ export class CoastalStreetEngine {
   }
 
   private buildTreesAndFog(): void {
-    // Stylized coastal trees placed strictly outside walkable lanes (framing edges & skyline)
+    // Stylized coastal trees placed strictly outside walkable lanes (framing expanded edges & skyline)
     const treeSpecs: Array<[number, number, number, number]> = [
-      [-6.8, 13.8, 1.05, 1.0],
-      [-7.2, 6.8, 0.92, 2.3],
-      [-19.5, 4.8, 1.15, 3.1],
-      [-19.8, -11.5, 1.08, 4.2],
-      [-16.4, -16.4, 0.98, 5.4],
-      [-6.8, -18.5, 1.12, 6.0],
+      [-8.4, 16.5, 1.05, 1.0],
+      [-8.8, 7.8, 0.92, 2.3],
+      [-27.2, 4.8, 1.15, 3.1],
+      [-27.4, -12.5, 1.08, 4.2],
+      [-23.2, -19.8, 0.98, 5.4],
+      [-20.8, -28.0, 1.12, 6.0],
+      [-18.2, 23.2, 1.06, 6.6],
+      [-11.8, 26.8, 0.96, 7.4],
       [6.9, -15.4, 0.88, 7.1],
+      [6.9, -26.8, 1.02, 7.9],
       [6.7, 13.0, 0.95, 8.3],
+      [6.8, 22.8, 0.98, 9.1],
     ];
     for (const [x, z, scale, seed] of treeSpecs) {
       const tree = createCoastalTree(this.textures, scale, seed);
@@ -744,87 +736,6 @@ export class CoastalStreetEngine {
   }
 
   private buildCableRoute(): void {
-    const p1 = new THREE.Vector3(ROUTE_NODE_DEFS[0].x, 0.08, ROUTE_NODE_DEFS[0].z);
-    const p2 = new THREE.Vector3(ROUTE_NODE_DEFS[1].x, 0.08, ROUTE_NODE_DEFS[1].z);
-    const p3 = new THREE.Vector3(ROUTE_NODE_DEFS[2].x, 0.08, ROUTE_NODE_DEFS[2].z);
-
-    // Single connected cable path: İskele -> East of fallen planks -> Ev Duvarı -> Yol Kenarı -> Sheltered Generator
-    const mainCurve = new THREE.CatmullRomCurve3([
-      p1,
-      new THREE.Vector3(7.2, 0.08, -8.35),
-      new THREE.Vector3(4.8, 0.08, -7.8),
-      new THREE.Vector3(1.8, 0.08, -4.8),
-      new THREE.Vector3(0.8, 0.08, -1.6),
-      new THREE.Vector3(-1.6, 0.08, 0.3),
-      new THREE.Vector3(-5.8, 0.08, 0.1),
-      new THREE.Vector3(-8.8, 0.08, -0.3),
-      p2,
-      new THREE.Vector3(-8.4, 0.08, -1.1),
-      new THREE.Vector3(-6.9, 0.08, -4.6),
-      new THREE.Vector3(-5.8, 0.08, -6.5),
-      p3,
-      new THREE.Vector3(-3.4, 0.08, -11.6),
-      new THREE.Vector3(GENERATOR_POS.x + 0.65, 0.08, GENERATOR_POS.z + 0.28),
-    ]);
-
-    // Continuous buried cables remain hidden; only protruding surface loops emerge & glow per solved node!
-    const mainTube = new THREE.TubeGeometry(mainCurve, 128, 0.085, 8, false);
-    const mainTubeMesh = new THREE.Mesh(mainTube, this.mainCableMat);
-    mainTubeMesh.visible = false;
-    this.scene.add(mainTubeMesh);
-
-    const feedCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(GENERATOR_POS.x + 0.68, 0.09, GENERATOR_POS.z - 0.05),
-      new THREE.Vector3(-0.4, 0.08, -15.75),
-      new THREE.Vector3(HERO_STREETLAMP_POS.x, 0.08, HERO_STREETLAMP_POS.z),
-    ]);
-    const feedTube = new THREE.TubeGeometry(feedCurve, 28, 0.075, 8, false);
-    const feedTubeMesh = new THREE.Mesh(feedTube, this.feedCableMat);
-    feedTubeMesh.visible = false;
-    this.scene.add(feedTubeMesh);
-
-    const addStubAt = (
-      curve: THREE.CatmullRomCurve3,
-      uCenter: number,
-      halfSpan: number,
-      stage: number,
-      orderInStage: number,
-      archHeight = 0.24,
-    ) => {
-      const u0 = Math.max(0.008, uCenter - halfSpan);
-      const u1 = Math.min(0.992, uCenter + halfSpan);
-      const sPt = curve.getPointAt(u0);
-      const ePt = curve.getPointAt(u1);
-      const midPt = curve.getPointAt(uCenter);
-      const mat = new THREE.MeshStandardMaterial({
-        color: '#222f3a',
-        emissive: '#000000',
-        emissiveIntensity: 0,
-        roughness: 0.68,
-        metalness: 0.32,
-      });
-      const rig = createExposedCableStub(sPt, ePt, mat, archHeight);
-      this.scene.add(rig.group);
-      this.stubItems.push({ stage, orderInStage, pos: midPt, mat, glowLevel: 0, rig });
-    };
-
-    // Stage 1 (unlocked sequentially after İskele Bağlantısı): pier -> street -> courtyard entry
-    [0.04, 0.11, 0.19, 0.28, 0.37, 0.47].forEach((u, idx) => {
-      addStubAt(mainCurve, u, 0.02, 1, idx, 0.24);
-    });
-    // Stage 2 (unlocked sequentially after Ev Duvarı): courtyard corner -> west curb heading north
-    [0.6, 0.67, 0.74, 0.8].forEach((u, idx) => {
-      addStubAt(mainCurve, u, 0.018, 2, idx, 0.23);
-    });
-    // Stage 3 (unlocked sequentially after Yol Kenarı): straight north into sheltered generator bay
-    [0.885, 0.925, 0.968].forEach((u, idx) => {
-      addStubAt(mainCurve, u, 0.014, 3, idx, 0.24);
-    });
-    // Stage 4 (unlocked sequentially once generator starts): generator -> hero street lamp feed
-    [0.22, 0.5, 0.76].forEach((u, idx) => {
-      addStubAt(feedCurve, u, 0.06, 4, idx, 0.22);
-    });
-
     for (const def of ROUTE_NODE_DEFS) {
       let marker: CableNodeMarkerRig;
       const pos = new THREE.Vector3(def.x, 0.08, def.z);
@@ -856,13 +767,25 @@ export class CoastalStreetEngine {
     }
   }
 
+  private applyNodeRepairVisual(node: InternalRouteNode, repaired: boolean): void {
+    node.marker.slitMat.emissiveIntensity = repaired ? 2.4 : 0.12;
+    if (node.marker.repairClampMat) {
+      node.marker.repairClampMat.color.set(repaired ? '#c79335' : '#6e5832');
+      node.marker.repairClampMat.emissiveIntensity = repaired ? 1.15 : 0.04;
+    }
+    if (node.marker.statusRingMat) {
+      node.marker.statusRingMat.color.set(repaired ? '#fbbf24' : '#5f879e');
+      node.marker.statusRingMat.opacity = repaired ? 0.36 : 0.22;
+    }
+  }
+
   private buildMistParticles(): THREE.Points {
-    const count = 110;
+    const count = 170;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = -18 + Math.random() * 42;
-      positions[i * 3 + 1] = 0.5 + Math.random() * 5.2;
-      positions[i * 3 + 2] = -22 + Math.random() * 40;
+      positions[i * 3] = -36 + Math.random() * 80;
+      positions[i * 3 + 1] = 0.5 + Math.random() * 5.6;
+      positions[i * 3 + 2] = -31 + Math.random() * 58;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -1012,6 +935,8 @@ export class CoastalStreetEngine {
       savedAtMs: Date.now(),
       puzzle: this.puzzle.getState(),
       discoveredNodeIds: this.routeNodes.filter((n) => n.discovered).map((n) => n.id),
+      discoveredTraceIds: this.memoryTrace.getDiscoveredIds(),
+      inspectedTraceIds: this.notebook.getLoggedIds(),
       streetLit: this.lampLit,
     });
   }
@@ -1022,14 +947,19 @@ export class CoastalStreetEngine {
 
     this.puzzle.hydrateFrom(saved.puzzle);
     this.nodePuzzles.hydrateSolvedNodeIds(saved.discoveredNodeIds);
+    if (saved.discoveredTraceIds && saved.discoveredTraceIds.length > 0) {
+      this.memoryTrace.hydrateDiscoveredIds(saved.discoveredTraceIds);
+    }
+    if (saved.inspectedTraceIds && saved.inspectedTraceIds.length > 0) {
+      this.notebook.hydrateLoggedIds(saved.inspectedTraceIds);
+    }
     const idSet = new Set(saved.discoveredNodeIds);
     for (const node of this.routeNodes) {
       if (idSet.has(node.id)) {
         node.discovered = true;
-        node.marker.slitMat.emissiveIntensity = 2.4;
-        this.stageUnlockedAt[node.seq] = -10;
-        for (const stub of this.stubItems) {
-          if (stub.stage === node.seq + 1) stub.glowLevel = 1;
+        this.applyNodeRepairVisual(node, true);
+        if (node.seq === 0 || node.seq === 1 || node.seq === 2) {
+          this.cableRoute.markStageUnlocked(node.seq, -10, true);
         }
       }
     }
@@ -1044,13 +974,7 @@ export class CoastalStreetEngine {
       this.generatorStarted = true;
       this.powerProgress = 1;
       this.feedProgress = 1;
-      this.stageUnlockedAt[3] = -10;
-      for (const stub of this.stubItems) {
-        if (stub.stage === 4) stub.glowLevel = 1;
-      }
-      this.mainCableMat.uniforms.uPowerActive.value = 1;
-      this.mainCableMat.uniforms.uPowerProgress.value = 1;
-      this.feedCableMat.uniforms.uFeedProgress.value = 1;
+      this.cableRoute.markStageUnlocked(3, -10, true);
       this.generator.lever.rotation.x = 0.55;
       this.generator.pilotMat.emissiveIntensity = 2.8;
       this.generator.beaconLight.intensity = 4.5;
@@ -1157,13 +1081,23 @@ export class CoastalStreetEngine {
     this.puzzle.reset();
     this.nodePuzzles.reset();
     this.houseLighting.reset();
-    this.stageUnlockedAt = [null, null, null, null];
+    this.memoryTrace.reset();
+    this.notebook.reset();
+    this.spatialMemory.reset();
+    this.spatialMemoryRig.reset();
+    this.humanMemory.reset();
+    this.lanternLayerOverride = null;
+    this.activeInspectTarget = null;
+    this.lastLoggedNotice = null;
+    this.noticeTimerSec = 0;
+    this.cableRoute.reset();
+    this.lanternRevealRadius = LANTERN_REVEAL_RADIUS_NORMAL;
+    this.lanternActiveFloat = 1;
     clearPuzzleRecord();
     this.walkCycle = 0;
     this.footstepAccum = 0;
     this.lanternOn = true;
     this.lanternFocused = false;
-    this.lightEnergy = MAX_LIGHT_ENERGY;
     this.nearGenerator = false;
     this.canActivateGen = false;
     this.nearBarrier = false;
@@ -1219,23 +1153,9 @@ export class CoastalStreetEngine {
       if (house.ambientLight) house.ambientLight.intensity = 0;
     }
 
-    this.mainCableMat.uniforms.uPowerActive.value = 0;
-    this.mainCableMat.uniforms.uPowerProgress.value = 0;
-    this.mainCableMat.uniforms.uLanternActive.value = 1;
-    this.feedCableMat.uniforms.uFeedProgress.value = 0;
-    this.feedCableMat.uniforms.uLanternActive.value = 1;
-
-    for (const stub of this.stubItems) {
-      stub.glowLevel = 0;
-      stub.mat.color.set('#222f3a');
-      stub.mat.emissive.set('#000000');
-      stub.mat.emissiveIntensity = 0;
-      stub.rig.haloMat.opacity = 0;
-    }
-
     for (const node of this.routeNodes) {
       node.discovered = false;
-      node.marker.slitMat.emissiveIntensity = 0.1;
+      this.applyNodeRepairVisual(node, false);
       node.marker.guideGlint.visible = false;
       node.marker.guideGlintMat.opacity = 0;
     }
@@ -1310,15 +1230,15 @@ export class CoastalStreetEngine {
 
   public setLanternOn(on: boolean): void {
     this.audio.unlock();
-    if (on && this.lightEnergy <= 0) {
-      this.lanternOn = false;
-      this.lanternFocused = false;
-      this.emitSnapshot(true);
-      return;
+    const prevOn = this.lanternOn;
+    const next = toggleLanternBasicState({ on: this.lanternOn, focused: this.lanternFocused }, on);
+    this.lanternOn = next.on;
+    this.lanternFocused = next.focused;
+    if (!next.on) {
+      this.activeInspectTarget = null;
     }
-    this.lanternOn = on;
-    if (!on) {
-      this.lanternFocused = false;
+    if (prevOn !== next.on) {
+      this.audio.playLanternToggle(next.on);
     }
     this.emitSnapshot(true);
   }
@@ -1327,9 +1247,116 @@ export class CoastalStreetEngine {
     this.setLanternOn(!this.lanternOn);
   }
 
+  public inspectActiveTrace(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || !this.lanternOn || !this.activeInspectTarget) return;
+    const { added, entry } = this.notebook.recordInspection(this.activeInspectTarget.traceId);
+    if (!entry) return;
+
+    this.activeInspectTarget = {
+      ...this.activeInspectTarget,
+      alreadyLogged: true,
+    };
+    this.lastLoggedNotice = {
+      traceId: entry.traceId,
+      title: entry.title,
+      observation: entry.observation,
+    };
+    this.noticeTimerSec = 5.5;
+    if (added) {
+      this.audio.playTraceRevealSoft();
+      this.persistPuzzleState();
+    }
+    this.emitSnapshot(true);
+  }
+
+  public dismissNotebookNotice(): void {
+    if (!this.lastLoggedNotice) return;
+    this.lastLoggedNotice = null;
+    this.noticeTimerSec = 0;
+    this.emitSnapshot(true);
+  }
+
+  public triggerSpatialEcho(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || !this.lanternOn) return;
+    const snap = this.spatialMemory.toSnapshot();
+    if (!snap.nearbyAnchorId) return;
+    const anchor = getSpatialMemoryAnchor(snap.nearbyAnchorId);
+    if (!anchor) return;
+    const dist = Math.hypot(
+      this.explorer.lanternWorldPos.x - anchor.x,
+      this.explorer.lanternWorldPos.z - anchor.z,
+    );
+    const res = this.spatialMemory.triggerEcho(anchor.id, dist, this.lanternActiveFloat);
+    if (res.started) {
+      this.audio.playSpatialEcho();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public openHumanDialogue(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing') return;
+    if (this.humanMemory.openDialogue()) {
+      this.terminalPanelOpen = false;
+      this.openNodeId = null;
+      this.emitSnapshot(true);
+    }
+  }
+
+  public closeHumanDialogue(): void {
+    this.humanMemory.closeDialogue();
+    this.emitSnapshot(true);
+  }
+
+  public askHumanAboutEvidence(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing') return;
+    const res = this.humanMemory.askAboutEvidence(this.notebook.getLoggedIdSet());
+    if (res.answered) {
+      this.audio.playHumanReactionSoft();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public cycleLanternContext(direction: 1 | -1): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing') return;
+    const ctx = this.computeCurrentLanternContext();
+    if (!ctx.canCycle) return;
+    const next = cycleContextualLayer(ctx.availableLayers, ctx.activeLayer, direction);
+    if (next && next !== ctx.activeLayer) {
+      this.lanternLayerOverride = next;
+      this.audio.playLanternToggle(true);
+      this.emitSnapshot(true);
+    }
+  }
+
+  private computeCurrentLanternContext() {
+    const nearNode = this.nearNodeId
+      ? this.routeNodes.find((n) => n.id === this.nearNodeId) ?? null
+      : null;
+    const spatialSnap = this.spatialMemory.toSnapshot();
+    const humanSnap = this.humanMemory.toSnapshot();
+    const hasElectrical = this.nearGenerator || nearNode !== null;
+    return resolveContextualLayer(
+      {
+        lanternOn: this.lanternOn,
+        hasPhysical: this.activeInspectTarget !== null,
+        hasSpatial: spatialSnap.nearbyAnchorId !== null,
+        hasHuman: humanSnap.nearbyResidentId !== null || humanSnap.dialogueOpen,
+        hasElectrical,
+      },
+      this.lanternLayerOverride,
+    );
+  }
+
   public setLanternFocus(focused: boolean): void {
     this.audio.unlock();
-    this.lanternFocused = focused && this.lanternOn && this.lightEnergy > 0;
+    const next = setLanternBasicFocus({ on: this.lanternOn, focused: this.lanternFocused }, focused);
+    this.lanternOn = next.on;
+    this.lanternFocused = next.focused;
     this.emitSnapshot(false);
   }
 
@@ -1384,16 +1411,19 @@ export class CoastalStreetEngine {
     if (!nextNode || nextNode.id !== node.id) return;
 
     node.discovered = true;
-    node.marker.slitMat.emissiveIntensity = 2.4;
-    // Start sequential amber cable stub wave from this node toward the next node!
-    this.stageUnlockedAt[node.seq] = this.clock.getElapsedTime();
+    this.applyNodeRepairVisual(node, true);
+    // Start sequential amber cable repair wave & spark burst from this junction box!
+    if (node.seq === 0 || node.seq === 1 || node.seq === 2) {
+      this.cableRoute.markStageUnlocked(node.seq, this.clock.getElapsedTime(), false);
+    }
+    this.cableRoute.triggerBurst(node.pos, '#ffd270', 14, 1.15);
 
     const clueId = clueIdForNodeId(node.id);
     if (clueId) {
       this.puzzle.discoverClue(clueId);
     }
     // Newly exposed amber cable stub lights up beside the player, revealing Kehribar Sarı naturally
-    if (this.lanternOn && this.lightEnergy > 0) {
+    if (this.lanternOn) {
       this.puzzle.markTracesRevealed();
     }
 
@@ -1418,6 +1448,8 @@ export class CoastalStreetEngine {
     const res = this.nodePuzzles.rotatePierTile(index);
     if (!res.changed) return;
     this.audio.playFootstep();
+    const node = this.routeNodes[0];
+    if (node) this.cableRoute.triggerBurst(node.pos, '#f5c062', 4, 0.55);
     if (res.newlySolved) {
       this.completeRouteNode('node_1_start');
       return;
@@ -1431,6 +1463,8 @@ export class CoastalStreetEngine {
     const res = this.nodePuzzles.wipeHouseSaltPatch(index);
     if (!res.changed) return;
     this.audio.playTraceRevealSoft();
+    const node = this.routeNodes[1];
+    if (node) this.cableRoute.triggerBurst(node.pos, '#cde0eb', 4, 0.45);
     if (res.newlySolved) {
       this.completeRouteNode('node_2_detour');
       return;
@@ -1444,6 +1478,8 @@ export class CoastalStreetEngine {
     const res = this.nodePuzzles.toggleHouseLoadSwitch(index);
     if (!res.changed) return;
     this.audio.playFootstep();
+    const node = this.routeNodes[1];
+    if (node) this.cableRoute.triggerBurst(node.pos, '#f5c062', 4, 0.55);
     if (res.newlySolved) {
       this.completeRouteNode('node_2_detour');
       return;
@@ -1457,6 +1493,8 @@ export class CoastalStreetEngine {
     const res = this.nodePuzzles.toggleRoadsideRelay(index);
     if (!res.changed) return;
     this.audio.playFootstep();
+    const node = this.routeNodes[2];
+    if (node) this.cableRoute.triggerBurst(node.pos, '#f5c062', 5, 0.6);
     if (res.newlySolved) {
       this.completeRouteNode('node_3_generator');
       return;
@@ -1504,6 +1542,8 @@ export class CoastalStreetEngine {
       this.generator.jumperWire.visible = true;
       this.generator.portBMat.emissiveIntensity = 1.6;
       this.sparkFlash = 0.45;
+      _vecA.set(GENERATOR_POS.x + 0.4, 0.85, GENERATOR_POS.z + 0.35);
+      this.cableRoute.triggerBurst(_vecA, '#ffcf6b', 16, 1.15);
       this.persistPuzzleState();
       this.callbacks.onPuzzleEvent(
         `port_repaired_${portId}`,
@@ -1513,6 +1553,8 @@ export class CoastalStreetEngine {
     } else if (result.isError) {
       this.audio.playSparkError();
       this.sparkFlash = 1.0;
+      _vecA.set(GENERATOR_POS.x + 0.4, 0.9, GENERATOR_POS.z + 0.35);
+      this.cableRoute.triggerBurst(_vecA, '#ff7b3a', 14, 1.25);
       this.persistPuzzleState();
       this.callbacks.onPuzzleEvent(
         `port_error_${portId}_${this.puzzle.getState().wrongAttempts}`,
@@ -1546,8 +1588,9 @@ export class CoastalStreetEngine {
     this.phase = 'powered';
     this.powerProgress = 0;
     this.feedProgress = 0;
-    this.stageUnlockedAt[3] = this.clock.getElapsedTime();
-    this.mainCableMat.uniforms.uPowerActive.value = 1;
+    this.cableRoute.markStageUnlocked(3, this.clock.getElapsedTime(), false);
+    _vecA.set(GENERATOR_POS.x + 0.65, 0.5, GENERATOR_POS.z);
+    this.cableRoute.triggerBurst(_vecA, '#ffe08a', 18, 1.25);
     this.audio.playGeneratorStart();
     this.persistPuzzleState();
     this.callbacks.onPuzzleEvent('generator_started', 'generator_started', {
@@ -1617,9 +1660,7 @@ export class CoastalStreetEngine {
       return puzzleState.lastFeedback;
     }
     if (!this.lanternOn) {
-      return this.lightEnergy < 15
-        ? 'Fener dinlenerek doluyor. Hazır olduğunda tekrar açabilirsiniz.'
-        : 'Fener kapalı: enerji doluyor. Eski kablo izini görmek için feneri açın.';
+      return 'Fener kapalı. Eski kablo izini görmek için feneri açın.';
     }
     const zone = getZoneAt(this.playerPos.x, this.playerPos.z, WALKABLE_ZONES);
     if (this.nearBarrier) {
@@ -1658,7 +1699,6 @@ export class CoastalStreetEngine {
     const nextNode = this.getNextUndiscoveredNode();
     const zone = getZoneAt(this.playerPos.x, this.playerPos.z, WALKABLE_ZONES);
     const hintText = this.computeHintText();
-    const roundedEnergy = Math.round(this.lightEnergy);
     const nearClue = this.getNearClueInfo();
     const puzzleSnapshot = this.puzzle.toSnapshot(this.terminalPanelOpen, nearClue);
 
@@ -1677,6 +1717,35 @@ export class CoastalStreetEngine {
       nearNodeLockedByOrder,
       openNodeId: this.openNodeId,
     });
+    const notebookSnapshot = this.notebook.toSnapshot(
+      this.activeInspectTarget,
+      this.lastLoggedNotice,
+    );
+    const spatialMemorySnapshot = this.spatialMemory.toSnapshot();
+    const humanMemorySnapshot = this.humanMemory.toSnapshot();
+    const electricalReading = evaluateElectricalLanternReading({
+      lanternOn: this.lanternOn,
+      nearNodeId: this.nearNodeId,
+      nearNodeLabel: nearNode ? nearNode.label : null,
+      nearNodeAlreadySolved,
+      nearNodeLockedByOrder,
+      nearGenerator: this.nearGenerator,
+      generatorStarted: this.generatorStarted,
+      portRepaired: puzzleSnapshot.repairedPort === 'B',
+    });
+    const lanternContext = resolveContextualLayer(
+      {
+        lanternOn: this.lanternOn,
+        hasPhysical: this.activeInspectTarget !== null,
+        hasSpatial: spatialMemorySnapshot.nearbyAnchorId !== null,
+        hasHuman: humanMemorySnapshot.nearbyResidentId !== null || humanMemorySnapshot.dialogueOpen,
+        hasElectrical: this.nearGenerator || nearNode !== null,
+      },
+      this.lanternLayerOverride,
+    );
+    if (!lanternContext.manualOverrideActive && this.lanternLayerOverride !== null) {
+      this.lanternLayerOverride = null;
+    }
 
     const key = [
       this.phase,
@@ -1691,7 +1760,6 @@ export class CoastalStreetEngine {
       this.nearBarrier ? 1 : 0,
       this.lanternOn ? 1 : 0,
       this.lanternFocused ? 1 : 0,
-      roundedEnergy,
       this.generatorStarted ? 1 : 0,
       this.lampLit ? 1 : 0,
       this.houseLit ? 1 : 0,
@@ -1718,6 +1786,21 @@ export class CoastalStreetEngine {
       nodePuzzleSnapshot.roadsideRelay.moveCount,
       nodePuzzleSnapshot.roadsideRelay.litCount,
       nodePuzzleSnapshot.roadsideRelay.solved ? 1 : 0,
+      notebookSnapshot.loggedCount,
+      notebookSnapshot.activeInspectTarget?.traceId ?? '',
+      notebookSnapshot.activeInspectTarget?.alreadyLogged ? 1 : 0,
+      notebookSnapshot.lastLoggedNotice?.traceId ?? '',
+      spatialMemorySnapshot.nearbyAnchorId ?? '',
+      spatialMemorySnapshot.nearbyAlreadyExperienced ? 1 : 0,
+      spatialMemorySnapshot.activeEchoTitle ?? '',
+      spatialMemorySnapshot.experiencedCount,
+      humanMemorySnapshot.nearbyResidentId ?? '',
+      humanMemorySnapshot.dialogueOpen ? 1 : 0,
+      humanMemorySnapshot.evidenceUnlocked ? 1 : 0,
+      humanMemorySnapshot.evidenceAsked ? 1 : 0,
+      electricalReading.statusCode,
+      lanternContext.activeLayer ?? '',
+      lanternContext.availableLayers.join(','),
       hintText,
     ].join('|');
 
@@ -1747,8 +1830,6 @@ export class CoastalStreetEngine {
       nearBarrier: this.nearBarrier,
       lanternOn: this.lanternOn,
       lanternFocused: this.lanternFocused,
-      lightEnergy: roundedEnergy,
-      maxLightEnergy: MAX_LIGHT_ENERGY,
       generatorStarted: this.generatorStarted,
       lampLit: this.lampLit,
       powerProgress: this.powerProgress,
@@ -1759,6 +1840,11 @@ export class CoastalStreetEngine {
       contextLost: this.contextLost,
       generatorPuzzle: puzzleSnapshot,
       nodePuzzle: nodePuzzleSnapshot,
+      notebook: notebookSnapshot,
+      spatialMemory: spatialMemorySnapshot,
+      humanMemory: humanMemorySnapshot,
+      electricalReading,
+      lanternContext,
     });
   }
 
@@ -1799,13 +1885,19 @@ export class CoastalStreetEngine {
       leaf.x -= push * 0.72;
       leaf.z += push * 0.38 + Math.sin(elapsed * 1.6 + leaf.phase) * 0.14 * dt;
 
-      // Wrap leaves seamlessly inside their coastal area
-      if (i < 32) {
-        if (leaf.x < -17.4) leaf.x = -6.0;
-        if (leaf.z > 3.2) leaf.z = -13.0;
+      // Wrap leaves seamlessly across the expanded coastal neighborhood
+      if (i % 5 === 0) {
+        if (leaf.x < -24.8) leaf.x = -6.0;
+        if (leaf.z > 6.4) leaf.z = -17.6;
+      } else if (i % 5 === 1) {
+        if (leaf.x < -18.2) leaf.x = 4.9;
+        if (leaf.z > -18.2) leaf.z = -28.0;
+      } else if (i % 5 === 2) {
+        if (leaf.x < -15.8) leaf.x = 4.9;
+        if (leaf.z > 24.8) leaf.z = 17.0;
       } else {
-        if (leaf.x < -5.5) leaf.x = 4.9;
-        if (leaf.z > 15.2) leaf.z = -19.2;
+        if (leaf.x < -5.6) leaf.x = 4.9;
+        if (leaf.z > 24.6) leaf.z = -27.8;
       }
 
       const flutter = Math.max(0, Math.sin(elapsed * 2.4 + leaf.phase)) * 0.09 * windGust;
@@ -1826,11 +1918,15 @@ export class CoastalStreetEngine {
     for (let i = 0; i < posAttr.count; i++) {
       let y = posAttr.getY(i) + Math.sin(elapsed * 0.4 + i) * 0.003;
       let x = posAttr.getX(i) - dt * (0.45 * windGust);
-      if (x < -19) x = 24;
+      if (x < -36) x = 44;
       if (y < 0.3) y = 4.8;
       posAttr.setXY(i, x, y);
     }
     posAttr.needsUpdate = true;
+
+    // Gentle rotating coastal lighthouse beacon beam & warm watchroom breathing
+    this.lighthouse.beaconPivot.rotation.y = elapsed * 0.44;
+    this.lighthouse.interiorLight.intensity = 2.8 + Math.sin(elapsed * 2.1) * 0.25;
 
     // Optional Q/R keyboard camera rotation fallback alongside right-side touch drag
     if (this.phase !== 'title') {
@@ -1951,33 +2047,12 @@ export class CoastalStreetEngine {
       );
     }
 
-    // Lantern energy drain / calm recharge (existing contracts untouched)
-    if (this.phase === 'playing') {
-      if (this.lanternOn) {
-        this.lightEnergy = drainLight(this.lightEnergy, true, this.lanternFocused, dt);
-        if (this.lightEnergy <= 0) {
-          this.lightEnergy = 0;
-          this.lanternOn = false;
-          this.lanternFocused = false;
-        }
-      } else {
-        let rechargeBonus = 1;
-        for (const node of this.routeNodes) {
-          if (node.discovered) {
-            const dist = _vecA.copy(this.playerPos).setY(0).distanceTo(_vecB.copy(node.pos).setY(0));
-            if (dist < 4.0) {
-              rechargeBonus = 1.6;
-              break;
-            }
-          }
-        }
-        this.lightEnergy = rechargeLight(this.lightEnergy, dt, rechargeBonus);
-      }
-    } else if (this.phase === 'completed') {
-      this.lightEnergy = rechargeLight(this.lightEnergy, dt, 2.0);
-    }
+    // Anı Feneri has zero battery/energy consumption and never shuts off automatically
+    const lanternState = stepLanternBasicState({ on: this.lanternOn, focused: this.lanternFocused }, dt);
+    this.lanternOn = lanternState.on;
+    this.lanternFocused = lanternState.focused;
 
-    const activeLantern = this.lanternOn && this.lightEnergy > 0;
+    const activeLantern = this.lanternOn;
     const targetRadius = this.lanternFocused ? LANTERN_REVEAL_RADIUS_FOCUSED : LANTERN_REVEAL_RADIUS_NORMAL;
     const targetLightInt = activeLantern ? (this.lanternFocused ? 29 : 18) : 0;
     const targetLightDist = activeLantern ? (this.lanternFocused ? 20 : 14.5) : 0.1;
@@ -2003,85 +2078,98 @@ export class CoastalStreetEngine {
     );
 
     this.explorer.lanternAnchor.getWorldPosition(this.explorer.lanternWorldPos);
-    this.mainCableMat.uniforms.uLanternPos.value.copy(this.explorer.lanternWorldPos);
-    this.mainCableMat.uniforms.uRevealRadius.value = THREE.MathUtils.damp(
-      this.mainCableMat.uniforms.uRevealRadius.value,
+    this.lanternRevealRadius = THREE.MathUtils.damp(
+      this.lanternRevealRadius,
       targetRadius,
       6,
       dt,
     );
-    this.mainCableMat.uniforms.uLanternActive.value = THREE.MathUtils.damp(
-      this.mainCableMat.uniforms.uLanternActive.value,
+    this.lanternActiveFloat = THREE.MathUtils.damp(
+      this.lanternActiveFloat,
       activeLantern ? 1 : 0,
       8,
       dt,
     );
-    this.mainCableMat.uniforms.uTime.value = elapsed;
 
-    this.feedCableMat.uniforms.uLanternPos.value.copy(this.explorer.lanternWorldPos);
-    this.feedCableMat.uniforms.uRevealRadius.value = this.mainCableMat.uniforms.uRevealRadius.value;
-    this.feedCableMat.uniforms.uLanternActive.value = this.mainCableMat.uniforms.uLanternActive.value;
-    this.feedCableMat.uniforms.uTime.value = elapsed;
-
-    // Physical memory trace decals strictly fade in/out with the Anı Feneri
+    // Physical memory trace decals strictly fade in/out with the Anı Feneri & CPU-cull when off/far
     const repairedBoost = this.puzzle.getState().repairedPort === 'B' ? 1 : 0;
-    const tracesVisible = this.memoryTrace.update(
+    const unlockedStage = this.routeNodes.filter((n) => n.discovered).length;
+    const traceSummary = this.memoryTrace.update(
       this.explorer.lanternWorldPos,
-      this.mainCableMat.uniforms.uRevealRadius.value,
-      this.mainCableMat.uniforms.uLanternActive.value,
+      this.lanternRevealRadius,
+      this.lanternActiveFloat,
       repairedBoost,
+      unlockedStage,
     );
-    if (this.phase === 'playing' && activeLantern && tracesVisible) {
-      if (this.puzzle.markTracesRevealed()) {
+    if (this.noticeTimerSec > 0) {
+      this.noticeTimerSec = Math.max(0, this.noticeTimerSec - dt);
+      if (this.noticeTimerSec === 0) {
+        this.lastLoggedNotice = null;
+      }
+    }
+    this.activeInspectTarget =
+      this.phase === 'playing' && activeLantern
+        ? selectInspectableTrace(
+            traceSummary.illuminatedCandidates,
+            this.notebook.getLoggedIdSet(),
+          )
+        : null;
+    if (this.phase === 'playing' && activeLantern) {
+      let shouldPersist = false;
+      if (traceSummary.newlyDiscoveredIds.length > 0) {
+        shouldPersist = true;
+      }
+      if (traceSummary.anyCableColorClueLit && this.puzzle.markTracesRevealed()) {
         this.audio.playTraceRevealSoft();
-        this.persistPuzzleState();
+        shouldPersist = true;
         this.callbacks.onPuzzleEvent('traces_revealed', 'traces_revealed', {
           phase: this.puzzle.getPhase(),
         });
       }
-    }
-
-    // Sequential wave glow for protruding exposed cable stubs along the hidden buried route
-    let nearUnlockedStubLit = false;
-    for (const stub of this.stubItems) {
-      const stageIdx = stub.stage - 1;
-      const stageUnlocked =
-        stageIdx < 3 ? Boolean(this.routeNodes[stageIdx]?.discovered) : this.generatorStarted;
-
-      if (stageUnlocked && this.stageUnlockedAt[stageIdx] === null) {
-        this.stageUnlockedAt[stageIdx] = elapsed;
-      }
-
-      const unlockedAt = this.stageUnlockedAt[stageIdx];
-      const delaySec = stub.orderInStage * 0.28;
-      const waveReady = stageUnlocked && unlockedAt !== null && elapsed >= unlockedAt + delaySec;
-      const target = waveReady ? 1 : 0;
-      stub.glowLevel = THREE.MathUtils.damp(stub.glowLevel, target, 4.2, dt);
-
-      const lvl = stub.glowLevel;
-      if (lvl > 0.02) {
-        const travelingWave =
-          0.84 + 0.26 * Math.sin(elapsed * 3.4 - stub.orderInStage * 0.9 - stageIdx * 0.7);
-        stub.mat.color.set('#e8a735');
-        stub.mat.emissive.set('#f5a623');
-        stub.mat.emissiveIntensity =
-          (2.15 * lvl * travelingWave) + (this.generatorStarted ? 0.65 * lvl : 0);
-        stub.rig.haloMat.opacity = lvl * (0.38 * travelingWave);
-      } else {
-        // Locked stubs stay dark & understated unless gently grazed by Anı Feneri
-        stub.mat.color.set('#222f3a');
-        stub.mat.emissive.set('#6e4816');
-        stub.mat.emissiveIntensity = activeLantern ? 0.08 : 0;
-        stub.rig.haloMat.opacity = 0;
-      }
-
-      if (lvl > 0.35 && activeLantern) {
-        const d = _vecA.copy(this.explorer.lanternWorldPos).setY(0).distanceTo(_vecB.copy(stub.pos).setY(0));
-        if (d < 4.8) nearUnlockedStubLit = true;
+      if (shouldPersist) {
+        this.persistPuzzleState();
       }
     }
 
-    if (this.phase === 'playing' && activeLantern && nearUnlockedStubLit) {
+    const spatialFrame = this.spatialMemory.update(
+      this.explorer.lanternWorldPos.x,
+      this.explorer.lanternWorldPos.z,
+      this.phase === 'playing' ? this.lanternActiveFloat : 0,
+      dt,
+    );
+    this.spatialMemoryRig.update(spatialFrame, elapsed);
+
+    const humanFrame = this.humanMemory.update(
+      this.playerPos.x,
+      this.playerPos.z,
+      this.notebook.getLoggedIdSet(),
+      dt,
+    );
+    this.humanMemoryRig.update(humanFrame, elapsed);
+
+    // Update continuous lantern-revealed route seam, break splices, pulse beads, stubs & spark bursts
+    const cableSummary = this.cableRoute.update({
+      dt,
+      elapsed,
+      lanternWorldPos: this.explorer.lanternWorldPos,
+      revealRadius: this.lanternRevealRadius,
+      lanternActiveFloat: this.lanternActiveFloat,
+      activeLantern,
+      stageUnlocked: [
+        Boolean(this.routeNodes[0]?.discovered),
+        Boolean(this.routeNodes[1]?.discovered),
+        Boolean(this.routeNodes[2]?.discovered),
+        this.generatorStarted,
+      ],
+      generatorStarted: this.generatorStarted,
+      powerProgress: this.powerProgress,
+      feedProgress: this.feedProgress,
+    });
+    if (cableSummary.newlyRepairedBreakIds.length > 0 && this.phase === 'playing') {
+      this.audio.playTraceRevealSoft();
+    }
+
+    if (this.phase === 'playing' && activeLantern && cableSummary.nearUnlockedStubLit) {
       if (this.puzzle.markTracesRevealed()) {
         this.audio.playTraceRevealSoft();
         this.persistPuzzleState();
@@ -2208,11 +2296,9 @@ export class CoastalStreetEngine {
       );
 
       this.powerProgress = Math.min(1, this.powerProgress + dt * 0.36);
-      this.mainCableMat.uniforms.uPowerProgress.value = this.powerProgress;
 
       if (this.powerProgress > 0.2) {
         this.feedProgress = Math.min(1, (this.powerProgress - 0.2) / 0.52);
-        this.feedCableMat.uniforms.uFeedProgress.value = this.feedProgress;
       }
 
       // First puzzle scope: light ONLY Sahil Sokağı (street). Kilitli Ev & İskele stay dark!
@@ -2258,28 +2344,59 @@ export class CoastalStreetEngine {
       }
     }
 
-    // Camera framing: independent 360-degree player orbit + solid obstacle pullback
+    // Cutaway roofs cleanly whenever the player steps inside any house or the lighthouse watchroom
+    const px = this.playerPos.x;
+    const pz = this.playerPos.z;
+    const isInsideBox = (b: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
+      px >= b.minX && px <= b.maxX && pz >= b.minZ && pz <= b.maxZ;
+
+    let insideAnyBuilding = false;
+    const lockedSpec = ENTERABLE_HOUSE_SPECS[0];
+    const inLocked = isInsideBox(lockedSpec.interiorBounds);
+    this.lockedHouse.roofGroup.visible = !inLocked;
+    this.lockedHouse.interiorLight.intensity = inLocked ? 6.5 : 2.4;
+    if (inLocked) insideAnyBuilding = true;
+
+    BACKDROP_HOUSE_IDS.forEach((id, idx) => {
+      const spec = ENTERABLE_HOUSE_SPECS.find((s) => s.id === id);
+      const rig = this.backdropHouses[idx];
+      if (!spec || !rig) return;
+      const inside = isInsideBox(spec.interiorBounds);
+      rig.roofGroup.visible = !inside;
+      rig.interiorLight.intensity = inside ? 6.5 : 2.4;
+      if (inside) insideAnyBuilding = true;
+    });
+
+    const inLighthouse = isInsideBox(LIGHTHOUSE_INTERIOR_BOUNDS);
+    this.lighthouse.roofGroup.visible = !inLighthouse;
+    if (inLighthouse) insideAnyBuilding = true;
+
+    // Camera framing: independent 360-degree player orbit + solid obstacle pullback + interior overhead comfort
     if (this.phase === 'title') {
       _camTargetPos.set(Math.sin(elapsed * 0.22) * 1.4 + 2.2, 4.6, 18.2);
       _camLookAt.set(-1.2, 1.35, 4.2);
     } else {
       const portraitDist = this.camera.aspect < 0.75 ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
+      const effectiveDist = insideAnyBuilding ? Math.min(portraitDist, 6.2) : portraitDist;
+      const effectivePitch = insideAnyBuilding ? Math.max(this.cameraPitch, 0.74) : this.cameraPitch;
       const orbitPos = computeOrbitCameraPosition(
         { x: this.playerPos.x, z: this.playerPos.z },
-        { yaw: this.cameraYaw, pitch: this.cameraPitch },
-        portraitDist,
+        { yaw: this.cameraYaw, pitch: effectivePitch },
+        effectiveDist,
         1.45,
       );
-      const desired = resolveCameraObstruction(
-        { x: this.playerPos.x, z: this.playerPos.z },
-        orbitPos,
-        CAMERA_BLOCKER_COLLIDERS,
-      );
+      const desired = insideAnyBuilding
+        ? orbitPos
+        : resolveCameraObstruction(
+            { x: this.playerPos.x, z: this.playerPos.z },
+            orbitPos,
+            CAMERA_BLOCKER_COLLIDERS,
+          );
       _camTargetPos.set(desired.x, Math.max(1.0, desired.y), desired.z);
       _camLookAt.set(
-        this.playerPos.x - Math.sin(this.cameraYaw) * 1.1,
-        1.38,
-        this.playerPos.z - Math.cos(this.cameraYaw) * 1.1,
+        this.playerPos.x - Math.sin(this.cameraYaw) * (insideAnyBuilding ? 0.45 : 1.1),
+        insideAnyBuilding ? 1.05 : 1.38,
+        this.playerPos.z - Math.cos(this.cameraYaw) * (insideAnyBuilding ? 0.45 : 1.1),
       );
     }
 
@@ -2346,7 +2463,10 @@ export class CoastalStreetEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.audio.dispose();
+    this.cableRoute.dispose();
     this.memoryTrace.dispose();
+    this.spatialMemoryRig.dispose();
+    this.humanMemoryRig.dispose();
     this.textures.dispose();
     this.scene.environment = null;
     this.environmentTex.dispose();

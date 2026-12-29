@@ -13,6 +13,9 @@ export interface ProceduralTexturePack {
   skyBackdrop: THREE.CanvasTexture;
   repairMarkDecal: THREE.CanvasTexture;
   chalkArrowDecal: THREE.CanvasTexture;
+  pierCorrosionDecal: THREE.CanvasTexture;
+  houseLegendDecal: THREE.CanvasTexture;
+  relayTraceDecal: THREE.CanvasTexture;
   maintenanceSign: THREE.CanvasTexture;
   windowCurtainMap: THREE.CanvasTexture;
   windowSilhouetteAMap: THREE.CanvasTexture;
@@ -282,7 +285,7 @@ function makeSkyBackdrop(): THREE.CanvasTexture {
   return tex;
 }
 
-function makeRepairMarkDecal(): THREE.CanvasTexture {
+function makeRepairMarkDecal(anisotropy: number): THREE.CanvasTexture {
   const size = 256;
   const rand = seededRandom(55213);
   const canvas = document.createElement('canvas');
@@ -329,11 +332,12 @@ function makeRepairMarkDecal(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function makeChalkArrowDecal(): THREE.CanvasTexture {
+function makeChalkArrowDecal(anisotropy: number): THREE.CanvasTexture {
   const size = 256;
   const rand = seededRandom(88412);
   const canvas = document.createElement('canvas');
@@ -367,6 +371,176 @@ function makeChalkArrowDecal(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makePierCorrosionDecal(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(41907);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Damp salt-water halo around the marine junction base
+  const brine = ctx.createRadialGradient(size / 2, size / 2, 10, size / 2, size / 2, size * 0.45);
+  brine.addColorStop(0, 'rgba(186, 206, 214, 0.34)');
+  brine.addColorStop(0.5, 'rgba(116, 148, 162, 0.22)');
+  brine.addColorStop(1, 'rgba(40, 62, 74, 0)');
+  ctx.fillStyle = brine;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Faded salt crust rim specks
+  ctx.strokeStyle = 'rgba(218, 228, 232, 0.62)';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([14, 18, 8, 14]);
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.34, 0.1, Math.PI * 2 - 0.15);
+  ctx.stroke();
+
+  // Old corroded cable scuff line hinting the main amber cable departs westward
+  ctx.setLineDash([18, 10]);
+  ctx.strokeStyle = 'rgba(232, 168, 56, 0.84)';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, size * 0.5);
+  ctx.quadraticCurveTo(size * 0.34, size * 0.54, size * 0.1, size * 0.48);
+  ctx.stroke();
+
+  // Salt & rust flecks
+  ctx.setLineDash([]);
+  for (let i = 0; i < 38; i += 1) {
+    const a = rand() * Math.PI * 2;
+    const r = size * (0.14 + rand() * 0.32);
+    ctx.fillStyle =
+      i % 3 === 0 ? `rgba(176, 104, 48, ${0.28 + rand() * 0.28})` : `rgba(218, 226, 228, ${0.25 + rand() * 0.3})`;
+    ctx.fillRect(size / 2 + Math.cos(a) * r, size / 2 + Math.sin(a) * r, 3 + rand() * 4, 2 + rand() * 3);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeHouseLegendDecal(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(66341);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle faded workshop chalk ring under the wall-mounted maintenance label
+  const base = ctx.createRadialGradient(size / 2, size / 2, 12, size / 2, size / 2, size * 0.45);
+  base.addColorStop(0, 'rgba(218, 192, 146, 0.26)');
+  base.addColorStop(1, 'rgba(40, 32, 24, 0)');
+  ctx.fillStyle = base;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Neutral chalk outlines of △, ○, □ (no color spoil — directs player to the wall chart!)
+  ctx.strokeStyle = 'rgba(232, 210, 168, 0.8)';
+  ctx.lineWidth = 6;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Triangle (left)
+  ctx.beginPath();
+  ctx.moveTo(size * 0.24, size * 0.36);
+  ctx.lineTo(size * 0.14, size * 0.56);
+  ctx.lineTo(size * 0.34, size * 0.56);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Circle (center)
+  ctx.beginPath();
+  ctx.arc(size * 0.5, size * 0.47, size * 0.1, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Square (right)
+  ctx.strokeRect(size * 0.68, size * 0.37, size * 0.19, size * 0.19);
+
+  // Small horizontal brush divider + weathered chalk flecks
+  ctx.setLineDash([16, 12]);
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.16, size * 0.69);
+  ctx.lineTo(size * 0.84, size * 0.69);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  for (let i = 0; i < 28; i += 1) {
+    ctx.fillStyle = `rgba(220, 198, 160, ${0.18 + rand() * 0.26})`;
+    ctx.fillRect(size * (0.12 + rand() * 0.76), size * (0.24 + rand() * 0.54), 3, 2 + rand() * 3);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeRelayTraceDecal(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(73129);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Four weathered parallel conduit channels representing linked roadside relays 1-2-3-4
+  const xs = [size * 0.2, size * 0.4, size * 0.6, size * 0.8];
+  ctx.strokeStyle = 'rgba(226, 184, 102, 0.78)';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  for (const x of xs) {
+    ctx.setLineDash([20, 10]);
+    ctx.beginPath();
+    ctx.moveTo(x, size * 0.86);
+    ctx.lineTo(x, size * 0.14);
+    ctx.stroke();
+
+    // Terminal collar ring near center
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(x, size * 0.5, 9, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Subtle dashed bridge bars hinting adjacent relays are coupled (1↔2, 2↔3, 3↔4)
+  ctx.strokeStyle = 'rgba(214, 190, 146, 0.62)';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([6, 6]);
+  for (let i = 0; i < 3; i += 1) {
+    const y = i % 2 === 0 ? size * 0.34 : size * 0.66;
+    ctx.beginPath();
+    ctx.moveTo(xs[i], y);
+    ctx.lineTo(xs[i + 1], y);
+    ctx.stroke();
+  }
+
+  // Weathered copper dust flecks
+  ctx.setLineDash([]);
+  for (let i = 0; i < 24; i += 1) {
+    ctx.fillStyle = `rgba(198, 134, 62, ${0.2 + rand() * 0.24})`;
+    ctx.fillRect(size * (0.14 + rand() * 0.72), size * (0.14 + rand() * 0.72), 3 + rand() * 2, 3);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
@@ -475,8 +649,11 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     'rgba(16, 36, 52, 0)',
   );
   const skyBackdrop = makeSkyBackdrop();
-  const repairMarkDecal = makeRepairMarkDecal();
-  const chalkArrowDecal = makeChalkArrowDecal();
+  const repairMarkDecal = makeRepairMarkDecal(anisotropy);
+  const chalkArrowDecal = makeChalkArrowDecal(anisotropy);
+  const pierCorrosionDecal = makePierCorrosionDecal(anisotropy);
+  const houseLegendDecal = makeHouseLegendDecal(anisotropy);
+  const relayTraceDecal = makeRelayTraceDecal(anisotropy);
   const maintenanceSign = makeMaintenanceSignTexture(anisotropy);
   const windowCurtainMap = makeWarmWindowTexture(anisotropy, 'curtain');
   const windowSilhouetteAMap = makeWarmWindowTexture(anisotropy, 'lamp_plant');
@@ -495,6 +672,9 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     skyBackdrop,
     repairMarkDecal,
     chalkArrowDecal,
+    pierCorrosionDecal,
+    houseLegendDecal,
+    relayTraceDecal,
     maintenanceSign,
     windowCurtainMap,
     windowSilhouetteAMap,
@@ -512,6 +692,9 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
       skyBackdrop.dispose();
       repairMarkDecal.dispose();
       chalkArrowDecal.dispose();
+      pierCorrosionDecal.dispose();
+      houseLegendDecal.dispose();
+      relayTraceDecal.dispose();
       maintenanceSign.dispose();
       windowCurtainMap.dispose();
       windowSilhouetteAMap.dispose();

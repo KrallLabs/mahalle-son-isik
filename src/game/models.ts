@@ -48,12 +48,23 @@ export interface WindowSilhouetteMover {
 
 export interface CoastalHouseRig {
   root: THREE.Group;
+  roofGroup: THREE.Group;
   winMat: THREE.MeshStandardMaterial;
   windowMats: THREE.MeshStandardMaterial[];
   silhouetteMovers: WindowSilhouetteMover[];
   groundPoolMat: THREE.MeshBasicMaterial | null;
   ambientLight: THREE.PointLight | null;
+  interiorLight: THREE.PointLight;
   initiallyWarm: boolean;
+}
+
+export interface LighthouseRig {
+  root: THREE.Group;
+  roofGroup: THREE.Group;
+  beaconPivot: THREE.Group;
+  beaconLight: THREE.PointLight;
+  interiorLight: THREE.PointLight;
+  lanternCoreMat: THREE.MeshStandardMaterial;
 }
 
 export interface CableNodeMarkerRig {
@@ -61,6 +72,10 @@ export interface CableNodeMarkerRig {
   slitMat: THREE.MeshStandardMaterial;
   guideGlint: THREE.Mesh;
   guideGlintMat: THREE.MeshBasicMaterial;
+  /** Optional physical clamp/collar that seals amber when the junction box is repaired */
+  repairClampMat?: THREE.MeshStandardMaterial;
+  /** Optional grounded ring differentiating damaged vs. repaired junction nodes */
+  statusRingMat?: THREE.MeshBasicMaterial;
 }
 
 export function createExplorerCharacter(
@@ -680,6 +695,213 @@ export function createExplorerCharacter(
   };
 }
 
+function buildEnterableHouseShell(
+  group: THREE.Group,
+  width: number,
+  depth: number,
+  height: number,
+  wallMat: THREE.Material,
+  woodMat: THREE.Material,
+  doorMat: THREE.Material,
+  plinthMat: THREE.Material,
+  roofMat: THREE.Material,
+  textures: ProceduralTexturePack,
+  baseY: number,
+  roofOverhang: number,
+  roofPeakH: number,
+  accentRugHex: string,
+): { roofGroup: THREE.Group; interiorLight: THREE.PointLight } {
+  const wallT = 0.34;
+  const doorWidth = 1.72;
+  const doorHeight = 2.38;
+  const sideW = (depth - doorWidth) * 0.5;
+  const wallCenterY = baseY + height * 0.5;
+
+  // Interior timber floor flush near y = 0.035 so player boots stay grounded
+  const floorMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#4f3c2d',
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const floor = new THREE.Mesh(
+    new THREE.BoxGeometry(width - wallT * 0.8, 0.06, depth - wallT * 0.8),
+    floorMat,
+  );
+  floor.position.y = 0.03;
+  floor.receiveShadow = true;
+  group.add(floor);
+
+  // Subtle exterior foundation apron leaving doorway flush
+  const foundationRim = new THREE.Mesh(
+    new THREE.BoxGeometry(width + 0.16, 0.08, depth + 0.16),
+    plinthMat,
+  );
+  foundationRim.position.y = 0.01;
+  foundationRim.receiveShadow = true;
+  group.add(foundationRim);
+
+  // North, South, West solid walls
+  const northWall = new THREE.Mesh(new THREE.BoxGeometry(width, height, wallT), wallMat);
+  northWall.position.set(0, wallCenterY, -depth * 0.5 + wallT * 0.5);
+  northWall.castShadow = true;
+  northWall.receiveShadow = true;
+  group.add(northWall);
+
+  const southWall = new THREE.Mesh(new THREE.BoxGeometry(width, height, wallT), wallMat);
+  southWall.position.set(0, wallCenterY, depth * 0.5 - wallT * 0.5);
+  southWall.castShadow = true;
+  southWall.receiveShadow = true;
+  group.add(southWall);
+
+  const westWall = new THREE.Mesh(
+    new THREE.BoxGeometry(wallT, height, depth - wallT * 2),
+    wallMat,
+  );
+  westWall.position.set(-width * 0.5 + wallT * 0.5, wallCenterY, 0);
+  westWall.castShadow = true;
+  westWall.receiveShadow = true;
+  group.add(westWall);
+
+  // East wall split around the open doorway + lintel beam above doorway
+  const eastNorth = new THREE.Mesh(
+    new THREE.BoxGeometry(wallT, height, sideW),
+    wallMat,
+  );
+  eastNorth.position.set(width * 0.5 - wallT * 0.5, wallCenterY, -depth * 0.5 + sideW * 0.5);
+  eastNorth.castShadow = true;
+  eastNorth.receiveShadow = true;
+  group.add(eastNorth);
+
+  const eastSouth = new THREE.Mesh(
+    new THREE.BoxGeometry(wallT, height, sideW),
+    wallMat,
+  );
+  eastSouth.position.set(width * 0.5 - wallT * 0.5, wallCenterY, depth * 0.5 - sideW * 0.5);
+  eastSouth.castShadow = true;
+  eastSouth.receiveShadow = true;
+  group.add(eastSouth);
+
+  const transomH = Math.max(0.4, height - doorHeight);
+  const transom = new THREE.Mesh(
+    new THREE.BoxGeometry(wallT, transomH, doorWidth),
+    wallMat,
+  );
+  transom.position.set(width * 0.5 - wallT * 0.5, baseY + doorHeight + transomH * 0.5, 0);
+  transom.castShadow = true;
+  group.add(transom);
+
+  // Door frame jambs + open inward wooden door resting beside the north jamb
+  for (const side of [-1, 1]) {
+    const jamb = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.08, doorHeight + 0.06, 0.14), woodMat);
+    jamb.position.set(width * 0.5 - wallT * 0.5, doorHeight * 0.5, side * (doorWidth * 0.5));
+    group.add(jamb);
+  }
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.1, 0.16, doorWidth + 0.28), woodMat);
+  lintel.position.set(width * 0.5 - wallT * 0.5, doorHeight + 0.08, 0);
+  group.add(lintel);
+
+  const openDoor = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.22, 1.05), doorMat);
+  openDoor.position.set(width * 0.5 - 0.85, 1.13, -doorWidth * 0.5 - 0.02);
+  openDoor.rotation.y = Math.PI * 0.44;
+  group.add(openDoor);
+
+  // Cozy grounded coastal interior furnishings (tucked toward walls so center stays spacious)
+  const rugMat = new THREE.MeshStandardMaterial({
+    color: accentRugHex,
+    roughness: 0.96,
+    metalness: 0.0,
+  });
+  const rug = new THREE.Mesh(
+    new THREE.PlaneGeometry(Math.min(2.4, width * 0.48), Math.min(2.8, depth * 0.46)),
+    rugMat,
+  );
+  rug.rotation.x = -Math.PI / 2;
+  rug.position.set(-0.25, 0.065, 0);
+  rug.receiveShadow = true;
+  group.add(rug);
+
+  // Wooden writing table + small stool near west wall
+  const tableX = -width * 0.5 + 1.05;
+  const tableZ = -depth * 0.22;
+  const tableTop = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.07, 1.5), woodMat);
+  tableTop.position.set(tableX, 0.78, tableZ);
+  tableTop.castShadow = true;
+  group.add(tableTop);
+  for (const [lx, lz] of [
+    [-0.36, -0.62],
+    [0.36, -0.62],
+    [-0.36, 0.62],
+    [0.36, 0.62],
+  ]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.74, 0.07), woodMat);
+    leg.position.set(tableX + lx, 0.39, tableZ + lz);
+    group.add(leg);
+  }
+  const lanternProp = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.08, 0.095, 0.22, 8),
+    new THREE.MeshStandardMaterial({
+      color: '#ffdf9a',
+      emissive: '#f5a623',
+      emissiveIntensity: 0.95,
+      roughness: 0.25,
+    }),
+  );
+  lanternProp.position.set(tableX + 0.14, 0.92, tableZ + 0.28);
+  group.add(lanternProp);
+
+  // Storage chest tucked against south-west corner
+  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, 1.1), doorMat);
+  chest.position.set(-width * 0.5 + 0.9, 0.32, depth * 0.5 - 1.15);
+  chest.castShadow = true;
+  group.add(chest);
+
+  // Tall wooden shelf against north wall
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.85, 0.42), woodMat);
+  shelf.position.set(-0.2, 0.96, -depth * 0.5 + 0.62);
+  shelf.castShadow = true;
+  group.add(shelf);
+
+  // Subtle warm interior light (zero shadows for mobile GPU performance)
+  const interiorLight = new THREE.PointLight('#f5b864', 2.4, Math.max(width, depth) * 1.45, 1.5);
+  interiorLight.position.set(-0.35, 2.65, 0);
+  interiorLight.castShadow = false;
+  group.add(interiorLight);
+
+  // Cutaway roof group (hidden smoothly when player steps inside)
+  const roofGroup = new THREE.Group();
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(-depth * 0.56, 0);
+  roofShape.lineTo(0, roofPeakH);
+  roofShape.lineTo(depth * 0.56, 0);
+  roofShape.closePath();
+
+  const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+    depth: width + roofOverhang,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 2,
+  });
+  roofGeo.translate(0, 0, -(width + roofOverhang) * 0.5);
+  roofGeo.rotateY(Math.PI / 2);
+  const roof = new THREE.Mesh(roofGeo, roofMat);
+  roof.position.y = baseY + height - 0.02;
+  roof.castShadow = true;
+  roofGroup.add(roof);
+
+  const trim = new THREE.Mesh(
+    new THREE.BoxGeometry(width + 0.32, 0.16, depth + 0.32),
+    woodMat,
+  );
+  trim.position.y = baseY + height - 0.04;
+  roofGroup.add(trim);
+
+  group.add(roofGroup);
+
+  return { roofGroup, interiorLight };
+}
+
 export function createCoastalHouse(
   width: number,
   depth: number,
@@ -713,41 +935,29 @@ export function createCoastalHouse(
     roughness: 0.82,
     metalness: 0.05,
   });
-
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(width + 0.2, 0.65, depth + 0.2), plinthMat);
-  plinth.position.y = 0.325;
-  plinth.receiveShadow = true;
-  group.add(plinth);
-
-  const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
-  body.position.y = 0.65 + height * 0.5;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  group.add(body);
-
-  const roofShape = new THREE.Shape();
-  roofShape.moveTo(-depth * 0.58, 0);
-  roofShape.lineTo(0, 1.85);
-  roofShape.lineTo(depth * 0.58, 0);
-  roofShape.closePath();
-
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-    depth: width + 0.5,
-    bevelEnabled: true,
-    bevelThickness: 0.08,
-    bevelSize: 0.06,
-    bevelSegments: 2,
+  const doorMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#3a2b20',
+    roughness: 0.78,
+    metalness: 0.08,
   });
-  roofGeo.translate(0, 0, -(width + 0.5) * 0.5);
-  roofGeo.rotateY(Math.PI / 2);
-  const roof = new THREE.Mesh(roofGeo, roofMat);
-  roof.position.y = 0.62 + height;
-  roof.castShadow = true;
-  group.add(roof);
 
-  const trim = new THREE.Mesh(new THREE.BoxGeometry(width + 0.35, 0.16, depth + 0.35), woodMat);
-  trim.position.y = 0.6 + height;
-  group.add(trim);
+  const { roofGroup, interiorLight } = buildEnterableHouseShell(
+    group,
+    width,
+    depth,
+    height,
+    wallMat,
+    woodMat,
+    doorMat,
+    plinthMat,
+    roofMat,
+    textures,
+    0.0,
+    0.5,
+    1.85,
+    '#3d4c52',
+  );
 
   const windowTextures = [
     textures.windowCurtainMap,
@@ -835,11 +1045,13 @@ export function createCoastalHouse(
 
   return {
     root: group,
+    roofGroup,
     winMat: windowMats[0],
     windowMats,
     silhouetteMovers,
     groundPoolMat,
     ambientLight,
+    interiorLight,
     initiallyWarm: hasWarmWindow,
   };
 }
@@ -1387,7 +1599,31 @@ export function createPierJunctionBox(textures: ProceduralTexturePack): CableNod
   guideGlint.visible = false;
   root.add(guideGlint);
 
-  return { root, slitMat, guideGlint, guideGlintMat };
+  // Physical repair clamp collar + grounded status ring distinguishing damaged vs repaired node
+  const repairClampMat = new THREE.MeshStandardMaterial({
+    color: '#6e5832',
+    emissive: '#f5a623',
+    emissiveIntensity: 0.04,
+    roughness: 0.36,
+    metalness: 0.84,
+  });
+  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.075, 0.24), repairClampMat);
+  clamp.position.set(0, 0.68, 0.18);
+  root.add(clamp);
+
+  const statusRingMat = new THREE.MeshBasicMaterial({
+    color: '#5f879e',
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const statusRing = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.42, 24), statusRingMat);
+  statusRing.rotation.x = -Math.PI / 2;
+  statusRing.position.set(0, 0.045, 0.45);
+  root.add(statusRing);
+
+  return { root, slitMat, guideGlint, guideGlintMat, repairClampMat, statusRingMat };
 }
 
 /**
@@ -1481,7 +1717,31 @@ export function createHouseWallJunctionBox(textures: ProceduralTexturePack): Cab
   guideGlint.visible = false;
   root.add(guideGlint);
 
-  return { root, slitMat, guideGlint, guideGlintMat };
+  // Physical brass clamp collar + grounded status ring for the house wall junction box
+  const repairClampMat = new THREE.MeshStandardMaterial({
+    color: '#6e5832',
+    emissive: '#f5a623',
+    emissiveIntensity: 0.04,
+    roughness: 0.36,
+    metalness: 0.84,
+  });
+  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.075, 0.2), repairClampMat);
+  clamp.position.set(0, 0.94, 0.09);
+  root.add(clamp);
+
+  const statusRingMat = new THREE.MeshBasicMaterial({
+    color: '#5f879e',
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const statusRing = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.44, 24), statusRingMat);
+  statusRing.rotation.x = -Math.PI / 2;
+  statusRing.position.set(0, 0.045, 0.62);
+  root.add(statusRing);
+
+  return { root, slitMat, guideGlint, guideGlintMat, repairClampMat, statusRingMat };
 }
 
 /**
@@ -1560,7 +1820,31 @@ export function createRoadsideAccessBox(): CableNodeMarkerRig {
   guideGlint.visible = false;
   root.add(guideGlint);
 
-  return { root, slitMat, guideGlint, guideGlintMat };
+  // Brass clamp strap + grounded status ring on the roadside inspection hatch
+  const repairClampMat = new THREE.MeshStandardMaterial({
+    color: '#6e5832',
+    emissive: '#f5a623',
+    emissiveIntensity: 0.04,
+    roughness: 0.36,
+    metalness: 0.84,
+  });
+  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.06, 0.14), repairClampMat);
+  clamp.position.set(0, 0.145, -0.02);
+  root.add(clamp);
+
+  const statusRingMat = new THREE.MeshBasicMaterial({
+    color: '#5f879e',
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const statusRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.56, 24), statusRingMat);
+  statusRing.rotation.x = -Math.PI / 2;
+  statusRing.position.set(0, 0.045, 0);
+  root.add(statusRing);
+
+  return { root, slitMat, guideGlint, guideGlintMat, repairClampMat, statusRingMat };
 }
 
 export function createPierBollard(): THREE.Group {
@@ -1590,6 +1874,8 @@ export function createPierBollard(): THREE.Group {
 
 export interface LockedHouseRig {
   root: THREE.Group;
+  roofGroup: THREE.Group;
+  interiorLight: THREE.PointLight;
   winMat: THREE.MeshStandardMaterial;
   windowMats: THREE.MeshStandardMaterial[];
   silhouetteMovers: WindowSilhouetteMover[];
@@ -1648,55 +1934,26 @@ export function createLockedHouse(
     metalness: 0.78,
   });
 
-  // Stone plinth foundation
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(width, 0.58, depth), plinthMat);
-  plinth.position.y = 0.29;
-  plinth.receiveShadow = true;
-  root.add(plinth);
+  const { roofGroup, interiorLight } = buildEnterableHouseShell(
+    root,
+    width,
+    depth,
+    height,
+    wallMat,
+    woodMat,
+    doorMat,
+    plinthMat,
+    roofMat,
+    textures,
+    0.0,
+    0.45,
+    1.75,
+    '#5e4332',
+  );
 
-  // Main house volume (matches collider width x depth tightly)
-  const body = new THREE.Mesh(new THREE.BoxGeometry(width - 0.1, height, depth - 0.1), wallMat);
-  body.position.y = 0.58 + height * 0.5;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  root.add(body);
-
-  // Pitched roof
-  const roofShape = new THREE.Shape();
-  roofShape.moveTo(-depth * 0.55, 0);
-  roofShape.lineTo(0, 1.75);
-  roofShape.lineTo(depth * 0.55, 0);
-  roofShape.closePath();
-
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-    depth: width + 0.45,
-    bevelEnabled: true,
-    bevelThickness: 0.06,
-    bevelSize: 0.05,
-    bevelSegments: 2,
-  });
-  roofGeo.translate(0, 0, -(width + 0.45) * 0.5);
-  roofGeo.rotateY(Math.PI / 2);
-  const roof = new THREE.Mesh(roofGeo, roofMat);
-  roof.position.y = 0.54 + height;
-  roof.castShadow = true;
-  root.add(roof);
-
-  // Front locked timber door facing the street (+X side)
-  const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.25, 1.32), woodMat);
-  doorFrame.position.set(width * 0.5 - 0.02, 1.48, 0);
-  root.add(doorFrame);
-
-  const door = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.08, 1.04), doorMat);
-  door.position.set(width * 0.5 + 0.02, 1.45, 0);
-  root.add(door);
-
-  const handle = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), ironMat);
-  handle.position.set(width * 0.5 + 0.12, 1.38, 0.34);
-  root.add(handle);
-
-  const porchStep = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.22, 1.9), plinthMat);
-  porchStep.position.set(width * 0.5 + 0.26, 0.11, 0);
+  // Subtle low threshold step at front doorway (+X side)
+  const porchStep = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 2.05), plinthMat);
+  porchStep.position.set(width * 0.5 + 0.22, 0.02, 0);
   porchStep.receiveShadow = true;
   root.add(porchStep);
 
@@ -1813,6 +2070,8 @@ export function createLockedHouse(
 
   return {
     root,
+    roofGroup,
+    interiorLight,
     winMat: windowMats[0],
     windowMats,
     silhouetteMovers,
@@ -1913,15 +2172,77 @@ export function createPierStructure(textures: ProceduralTexturePack): THREE.Grou
     group.add(rail);
   }
 
-  // End safety rail & mooring bollards at sea tip
+  // End safety bollards flanking transition to wider outer deck
   for (const z of [-8.8, -5.6]) {
     const bollard = createPierBollard();
     bollard.position.set(22.4, 0, z);
     group.add(bollard);
   }
-  const endRail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 4.9), postMat);
-  endRail.position.set(22.75, 0.72, centerZ);
-  group.add(endRail);
+
+  // Wider outer timber lookout deck (matches pier_end walkable zone x=[22.5, 32.0], z=[-12.0, -2.4])
+  const endDeckLen = 10.0;
+  const endDeckWidth = 10.4;
+  const endCenterX = 22.6 + endDeckLen * 0.5;
+  const endDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(endDeckLen, 0.28, endDeckWidth),
+    deckMat,
+  );
+  endDeck.position.set(endCenterX, -0.14, centerZ);
+  endDeck.receiveShadow = true;
+  group.add(endDeck);
+
+  // Subtle plank seam connecting neck to outer platform
+  const deckSeam = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.05, width + 0.2), postMat);
+  deckSeam.position.set(22.65, -0.01, centerZ);
+  group.add(deckSeam);
+
+  // Outer platform corner & side pilings + posts
+  const outerXs = [23.0, 27.6, 32.2];
+  for (const x of outerXs) {
+    for (const z of [-12.15, -2.25]) {
+      const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.22, 2.75, 8), postMat);
+      piling.position.set(x, -1.25, z);
+      group.add(piling);
+
+      const railPost = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.98, 0.18), postMat);
+      railPost.position.set(x, 0.49, z);
+      railPost.castShadow = true;
+      group.add(railPost);
+    }
+  }
+  for (const z of [-7.2]) {
+    const endPiling = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.22, 2.75, 8), postMat);
+    endPiling.position.set(32.2, -1.25, z);
+    group.add(endPiling);
+  }
+
+  // Outer platform horizontal rope rails (north, south, west wings, east sea edge)
+  for (const z of [-12.15, -2.25]) {
+    const sideRail = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 9.4, 6), ropeMat);
+    sideRail.rotation.z = Math.PI / 2;
+    sideRail.position.set(27.6, 0.84, z);
+    group.add(sideRail);
+  }
+  for (const z of [-10.9, -3.5]) {
+    const wingRail = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 2.5, 6), ropeMat);
+    wingRail.rotation.x = Math.PI / 2;
+    wingRail.position.set(22.9, 0.82, z);
+    group.add(wingRail);
+  }
+  // East edge rails split cleanly around the lighthouse causeway opening (z: -8.9..-5.5)
+  const farEndRailNorth = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 3.2), postMat);
+  farEndRailNorth.position.set(32.25, 0.72, -10.55);
+  group.add(farEndRailNorth);
+
+  const farEndRailSouth = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 3.2), postMat);
+  farEndRailSouth.position.set(32.25, 0.72, -3.85);
+  group.add(farEndRailSouth);
+
+  for (const z of [-10.4, -4.0]) {
+    const farBollard = createPierBollard();
+    farBollard.position.set(31.6, 0, z);
+    group.add(farBollard);
+  }
 
   return group;
 }
@@ -2362,10 +2683,12 @@ export function createMistBanks(textures: ProceduralTexturePack): MistBankItem[]
   const specs: Array<[number, number, number, number, number, number]> = [
     [-2.0, 1.35, 6.0, 18, 12, 0.45],
     [1.5, 1.5, -7.5, 22, 14, 0.36],
-    [-12.0, 1.3, -5.0, 20, 16, 0.4],
+    [-12.0, 1.3, -5.0, 22, 16, 0.4],
+    [-22.0, 1.35, -6.5, 20, 16, 0.38],
     [14.5, 0.45, -7.2, 22, 15, 0.55],
-    [22.0, 0.6, -16.0, 26, 18, 0.3],
-    [-6.0, 1.8, -18.5, 24, 15, 0.42],
+    [28.0, 0.52, -7.4, 24, 18, 0.32],
+    [-8.5, 1.65, -24.5, 28, 18, 0.42],
+    [-7.5, 1.55, 21.5, 26, 16, 0.35],
   ];
 
   specs.forEach(([x, y, z, w, h, speed], idx) => {
@@ -2434,9 +2757,26 @@ export function createFallenLeaves(count = 110): FallenLeavesRig {
   };
 
   for (let i = 0; i < count; i += 1) {
-    const inCourtyard = i < 32;
-    const x = inCourtyard ? -17.0 + rand() * 11.0 : -5.3 + rand() * 10.0;
-    const z = inCourtyard ? -13.0 + rand() * 16.0 : -19.2 + rand() * 34.0;
+    const bucket = i % 5;
+    let x: number;
+    let z: number;
+    if (bucket === 0) {
+      // Expanded west courtyard & back garden
+      x = -24.5 + rand() * 18.2;
+      z = -17.4 + rand() * 23.4;
+    } else if (bucket === 1) {
+      // North fisherman's yard
+      x = -17.8 + rand() * 22.4;
+      z = -27.8 + rand() * 9.0;
+    } else if (bucket === 2) {
+      // South coastal plaza
+      x = -15.4 + rand() * 20.0;
+      z = 17.2 + rand() * 7.2;
+    } else {
+      // Main coastal street
+      x = -5.3 + rand() * 10.0;
+      z = -27.4 + rand() * 51.4;
+    }
     const item: FallenLeafParticle = {
       x,
       y: 0.035 + rand() * 0.04,
@@ -2633,4 +2973,744 @@ export function createExposedCableStub(
 
   return { group, tubeMesh, haloMesh, haloMat };
 }
+
+export interface CableBreakRig {
+  group: THREE.Group;
+  damagedGroup: THREE.Group;
+  repairSpliceGroup: THREE.Group;
+  copperCoreMat: THREE.MeshStandardMaterial;
+  hazardStripMat: THREE.MeshStandardMaterial;
+  spliceSeamMat: THREE.MeshStandardMaterial;
+  groundGlowMat: THREE.MeshBasicMaterial;
+}
+
+/**
+ * Composite storm-damage break & repair splice rig placed directly on the main cable curve.
+ * - Damaged state: severed curled cable ends, exposed frayed copper core strands, scorched collar,
+ *   and bent iron bracket so players immediately distinguish a break from intact conduit.
+ * - Repaired state: sealed brass mechanical splice sleeve with glowing amber center seam.
+ */
+export function createCableBreakRig(): CableBreakRig {
+  const group = new THREE.Group();
+
+  const scorchMat = new THREE.MeshStandardMaterial({
+    color: '#171c21',
+    roughness: 0.96,
+    metalness: 0.05,
+  });
+  const sheathMat = new THREE.MeshStandardMaterial({
+    color: '#232e37',
+    roughness: 0.72,
+    metalness: 0.28,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#34414a',
+    roughness: 0.62,
+    metalness: 0.72,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: '#a87d39',
+    roughness: 0.34,
+    metalness: 0.86,
+  });
+  const copperCoreMat = new THREE.MeshStandardMaterial({
+    color: '#c97841',
+    emissive: '#f5842a',
+    emissiveIntensity: 0.04,
+    roughness: 0.42,
+    metalness: 0.82,
+  });
+  const hazardStripMat = new THREE.MeshStandardMaterial({
+    color: '#9c5a2d',
+    emissive: '#f08b32',
+    emissiveIntensity: 0,
+    roughness: 0.52,
+    metalness: 0.3,
+  });
+  const spliceSeamMat = new THREE.MeshStandardMaterial({
+    color: '#d99e32',
+    emissive: '#ffbe4f',
+    emissiveIntensity: 0,
+    roughness: 0.22,
+    metalness: 0.2,
+  });
+
+  // Grounded scorched crack plate sitting flush over cobblestone
+  const basePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.032, 10), scorchMat);
+  basePlate.position.y = 0.016;
+  group.add(basePlate);
+
+  // Subtle weathered warning collar on either edge of the break
+  const hazardRingGeo = new THREE.BoxGeometry(0.11, 0.04, 0.06);
+  const hazardL = new THREE.Mesh(hazardRingGeo, hazardStripMat);
+  hazardL.position.set(-0.24, 0.055, -0.18);
+  hazardL.rotation.y = 0.28;
+  const hazardR = new THREE.Mesh(hazardRingGeo, hazardStripMat);
+  hazardR.position.set(0.24, 0.055, 0.18);
+  hazardR.rotation.y = 0.28;
+  group.add(hazardL, hazardR);
+
+  // DAMAGED SUB-GROUP: split curled cable ends + exposed copper strands + bent clamp
+  const damagedGroup = new THREE.Group();
+  const northEndCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.055, -0.48),
+    new THREE.Vector3(-0.04, 0.11, -0.28),
+    new THREE.Vector3(-0.09, 0.18, -0.11),
+  ]);
+  const southEndCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.055, 0.48),
+    new THREE.Vector3(0.05, 0.12, 0.28),
+    new THREE.Vector3(0.1, 0.17, 0.1),
+  ]);
+  damagedGroup.add(
+    new THREE.Mesh(new THREE.TubeGeometry(northEndCurve, 10, 0.066, 7, false), sheathMat),
+    new THREE.Mesh(new THREE.TubeGeometry(southEndCurve, 10, 0.066, 7, false), sheathMat),
+  );
+
+  // Exposed copper wire tips peeking out of the snapped sheath
+  const strandGeo = new THREE.CylinderGeometry(0.012, 0.018, 0.14, 5);
+  for (let i = 0; i < 3; i += 1) {
+    const spread = (i - 1) * 0.036;
+    const tipN = new THREE.Mesh(strandGeo, copperCoreMat);
+    tipN.position.set(-0.09 + spread * 0.7, 0.2, -0.05 + spread * 0.25);
+    tipN.rotation.set(Math.PI * 0.36 + spread, 0, spread * 1.4);
+    damagedGroup.add(tipN);
+
+    const tipS = new THREE.Mesh(strandGeo, copperCoreMat);
+    tipS.position.set(0.1 - spread * 0.7, 0.19, 0.04 - spread * 0.25);
+    tipS.rotation.set(-Math.PI * 0.36 - spread, 0, -spread * 1.4);
+    damagedGroup.add(tipS);
+  }
+
+  // Bent dislodged iron bracket beside the break
+  const bentBracket = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.035, 0.09), ironMat);
+  bentBracket.position.set(0.22, 0.05, -0.14);
+  bentBracket.rotation.set(0.18, -0.52, -0.26);
+  damagedGroup.add(bentBracket);
+  group.add(damagedGroup);
+
+  // REPAIRED SUB-GROUP: heavy brass mechanical splice sleeve locking the two cable ends together
+  const repairSpliceGroup = new THREE.Group();
+  repairSpliceGroup.visible = false;
+
+  const sleeveBody = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.54, 10), brassMat);
+  sleeveBody.rotation.x = Math.PI / 2;
+  sleeveBody.position.y = 0.095;
+  repairSpliceGroup.add(sleeveBody);
+
+  // Twin bolted end flanges gripping the conduit
+  const flangeGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.075, 10);
+  const flN = new THREE.Mesh(flangeGeo, ironMat);
+  flN.rotation.x = Math.PI / 2;
+  flN.position.set(0, 0.095, -0.26);
+  const flS = new THREE.Mesh(flangeGeo, ironMat);
+  flS.rotation.x = Math.PI / 2;
+  flS.position.set(0, 0.095, 0.26);
+  repairSpliceGroup.add(flN, flS);
+
+  // Center glowing amber continuity seam around the repaired splice
+  const seamBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.104, 0.104, 0.07, 12),
+    spliceSeamMat,
+  );
+  seamBand.rotation.x = Math.PI / 2;
+  seamBand.position.y = 0.095;
+  repairSpliceGroup.add(seamBand);
+
+  group.add(repairSpliceGroup);
+
+  // Warm grounded glow pool visible only once the break is spliced & energized
+  const groundGlowMat = new THREE.MeshBasicMaterial({
+    color: '#f5ad2e',
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const glowGeo = new THREE.PlaneGeometry(0.9, 1.15);
+  glowGeo.rotateX(-Math.PI / 2);
+  const glowMesh = new THREE.Mesh(glowGeo, groundGlowMat);
+  glowMesh.position.y = 0.036;
+  group.add(glowMesh);
+
+  return {
+    group,
+    damagedGroup,
+    repairSpliceGroup,
+    copperCoreMat,
+    hazardStripMat,
+    spliceSeamMat,
+    groundGlowMat,
+  };
+}
+
+/**
+ * Composite weathered fisherman's storage shed seated flush on a concrete plinth.
+ * Matches obstacle dimensions cleanly for north_yard.
+ */
+export function createStorageShed(
+  width: number,
+  depth: number,
+  height: number,
+  textures: ProceduralTexturePack,
+): THREE.Group {
+  const group = new THREE.Group();
+
+  const plinthMat = new THREE.MeshStandardMaterial({
+    color: '#2c3942',
+    roughness: 0.92,
+    metalness: 0.04,
+  });
+  const wallMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#4e5b61',
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: '#342b24',
+    roughness: 0.86,
+    metalness: 0.06,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: '#222f37',
+    roughness: 0.56,
+    metalness: 0.48,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: '#b5893f',
+    roughness: 0.3,
+    metalness: 0.86,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#192a36',
+    roughness: 0.2,
+    metalness: 0.3,
+  });
+
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(width + 0.14, 0.2, depth + 0.14), plinthMat);
+  plinth.position.y = 0.1;
+  plinth.receiveShadow = true;
+  group.add(plinth);
+
+  const wallH = height - 0.5;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(width, wallH, depth), wallMat);
+  body.position.y = 0.2 + wallH * 0.5;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  group.add(body);
+
+  // Sloped corrugated roof overhanging south entrance
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(width + 0.34, 0.1, depth + 0.42), roofMat);
+  roof.position.set(0, 0.2 + wallH + 0.12, 0.05);
+  roof.rotation.x = 0.12;
+  roof.castShadow = true;
+  group.add(roof);
+
+  for (let i = -2; i <= 2; i += 1) {
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.045, depth + 0.38), trimMat);
+    rib.position.set(i * (width * 0.2), 0.2 + wallH + 0.17, 0.05);
+    rib.rotation.x = 0.12;
+    group.add(rib);
+  }
+
+  // Timber front door facing south (+Z) into north_yard
+  const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.16, 1.88, 0.1), trimMat);
+  doorFrame.position.set(-0.35, 1.14, depth * 0.5 + 0.01);
+  group.add(doorFrame);
+
+  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.96, 1.72, 0.08), wallMat);
+  doorPanel.position.set(-0.35, 1.12, depth * 0.5 + 0.03);
+  group.add(doorPanel);
+
+  const latch = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.06), brassMat);
+  latch.position.set(0.0, 1.06, depth * 0.5 + 0.08);
+  group.add(latch);
+
+  // Small weathered side window beside door
+  const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.68, 0.1), trimMat);
+  winFrame.position.set(0.85, 1.48, depth * 0.5 + 0.01);
+  group.add(winFrame);
+
+  const winPane = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.5, 0.08), glassMat);
+  winPane.position.set(0.85, 1.48, depth * 0.5 + 0.03);
+  group.add(winPane);
+
+  return group;
+}
+
+/**
+ * Heavy wooden harbor cable drum wrapped with dark marine cable & bolted iron hub.
+ */
+export function createCableSpool(
+  width: number,
+  depth: number,
+  textures: ProceduralTexturePack,
+): THREE.Group {
+  const group = new THREE.Group();
+  const radius = Math.min(width, depth) * 0.45;
+  const drumW = radius * 1.15;
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#6b4e35',
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const cableMat = new THREE.MeshStandardMaterial({
+    color: '#1b242c',
+    roughness: 0.64,
+    metalness: 0.22,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#323f4a',
+    roughness: 0.42,
+    metalness: 0.82,
+  });
+
+  const flangeGeo = new THREE.CylinderGeometry(radius, radius, 0.09, 16);
+  flangeGeo.rotateZ(Math.PI / 2);
+
+  const leftFlange = new THREE.Mesh(flangeGeo, woodMat);
+  leftFlange.position.set(-drumW * 0.46, radius, 0);
+  leftFlange.castShadow = true;
+  leftFlange.receiveShadow = true;
+  group.add(leftFlange);
+
+  const rightFlange = new THREE.Mesh(flangeGeo, woodMat);
+  rightFlange.position.set(drumW * 0.46, radius, 0);
+  rightFlange.castShadow = true;
+  rightFlange.receiveShadow = true;
+  group.add(rightFlange);
+
+  const cableCore = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius * 0.72, radius * 0.72, drumW * 0.84, 16),
+    cableMat,
+  );
+  cableCore.rotation.z = Math.PI / 2;
+  cableCore.position.y = radius;
+  cableCore.castShadow = true;
+  group.add(cableCore);
+
+  const axle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.08, 0.08, drumW + 0.14, 10),
+    ironMat,
+  );
+  axle.rotation.z = Math.PI / 2;
+  axle.position.y = radius;
+  group.add(axle);
+
+  // Wooden chock wedges stabilizing the spool flush on the stone/deck
+  for (const cz of [-radius * 0.56, radius * 0.56]) {
+    const chock = new THREE.Mesh(new THREE.BoxGeometry(drumW * 0.75, 0.12, 0.18), woodMat);
+    chock.position.set(0, 0.06, cz);
+    chock.receiveShadow = true;
+    group.add(chock);
+  }
+
+  return group;
+}
+
+/**
+ * Weathered wood-and-iron coastal bench adapting automatically to X or Z orientation.
+ */
+export function createCoastalBench(
+  width: number,
+  depth: number,
+  textures: ProceduralTexturePack,
+): THREE.Group {
+  const group = new THREE.Group();
+  const isRotatedZ = depth > width;
+  const length = Math.max(width, depth);
+  const seatDepth = Math.min(width, depth);
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#5f4632',
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#202b33',
+    roughness: 0.44,
+    metalness: 0.8,
+  });
+
+  const inner = new THREE.Group();
+  if (isRotatedZ) {
+    inner.rotation.y = Math.PI / 2;
+  }
+
+  // Two cast-iron leg frames
+  for (const lx of [-length * 0.36, length * 0.36]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, seatDepth * 0.84), ironMat);
+    leg.position.set(lx, 0.22, 0);
+    leg.castShadow = true;
+    inner.add(leg);
+
+    const backPost = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.46, 0.08), ironMat);
+    backPost.position.set(lx, 0.62, -seatDepth * 0.36);
+    backPost.rotation.x = -0.14;
+    inner.add(backPost);
+  }
+
+  // Two seat slats & two backrest slats
+  for (const sz of [-seatDepth * 0.18, seatDepth * 0.18]) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(length, 0.06, seatDepth * 0.3), woodMat);
+    slat.position.set(0, 0.46, sz);
+    slat.castShadow = true;
+    slat.receiveShadow = true;
+    inner.add(slat);
+  }
+
+  for (const by of [0.64, 0.8]) {
+    const backSlat = new THREE.Mesh(new THREE.BoxGeometry(length, 0.11, 0.055), woodMat);
+    backSlat.position.set(0, by, -seatDepth * 0.38 - (by - 0.64) * 0.14);
+    backSlat.rotation.x = -0.14;
+    backSlat.castShadow = true;
+    inner.add(backSlat);
+  }
+
+  group.add(inner);
+  return group;
+}
+
+/**
+ * Stylized-realistic coastal lighthouse (Deniz Feneri) perched on a rocky headland
+ * connected east of pier_end via a walkable stone breakwater causeway.
+ * Includes an enterable ground watchroom, cutaway upper tower/roofGroup,
+ * glass lantern house, Fresnel lens drum, and gently rotating warm amber beacon beam.
+ */
+export function createLighthouse(textures: ProceduralTexturePack): LighthouseRig {
+  const root = new THREE.Group();
+  root.name = 'lighthouse_structure';
+
+  const rockMat = new THREE.MeshStandardMaterial({
+    map: textures.wallBrickMap,
+    color: '#2c3a44',
+    roughness: 0.94,
+    metalness: 0.03,
+  });
+  const stoneFloorMat = new THREE.MeshStandardMaterial({
+    map: textures.cobbleMap,
+    color: '#63737d',
+    roughness: 0.86,
+    metalness: 0.06,
+  });
+  const masonryWhiteMat = new THREE.MeshStandardMaterial({
+    map: textures.plasterMap,
+    color: '#cfd6d9',
+    roughness: 0.84,
+    metalness: 0.04,
+  });
+  const stripeMat = new THREE.MeshStandardMaterial({
+    map: textures.plasterMap,
+    color: '#8f3f36',
+    roughness: 0.8,
+    metalness: 0.06,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#1e2830',
+    roughness: 0.44,
+    metalness: 0.8,
+  });
+  const copperMat = new THREE.MeshStandardMaterial({
+    color: '#3c5e5a',
+    roughness: 0.52,
+    metalness: 0.62,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: '#c99742',
+    roughness: 0.28,
+    metalness: 0.86,
+  });
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#4e3b2d',
+    roughness: 0.84,
+    metalness: 0.05,
+  });
+
+  // Walkable stone breakwater causeway linking pier_end (x=32.0) to island terrace (x=36.2)
+  // Positioned in local lighthouse coordinates (center is x=38.8, z=-7.2)
+  const causeway = new THREE.Mesh(new THREE.BoxGeometry(5.0, 1.38, 3.6), stoneFloorMat);
+  causeway.position.set(-4.8, -0.69, 0);
+  causeway.receiveShadow = true;
+  root.add(causeway);
+
+  // Low stone edge curbs along causeway
+  for (const cz of [-1.72, 1.72]) {
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.24, 0.22), rockMat);
+    curb.position.set(-4.8, 0.12, cz);
+    curb.castShadow = true;
+    root.add(curb);
+  }
+  for (const [bx, bz] of [
+    [-5.8, -1.52],
+    [-5.8, 1.52],
+    [-3.7, -1.52],
+    [-3.7, 1.52],
+  ]) {
+    const bollard = createPierBollard();
+    bollard.scale.setScalar(0.84);
+    bollard.position.set(bx, 0, bz);
+    root.add(bollard);
+  }
+
+  // Island stone terrace + layered sea rocks descending beneath the waves
+  const terrace = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.4, 1.48, 12), stoneFloorMat);
+  terrace.position.set(0.2, -0.74, 0);
+  terrace.receiveShadow = true;
+  root.add(terrace);
+
+  const rockClusters: Array<[number, number, number, number, number, number]> = [
+    [2.6, -1.1, 2.2, 2.2, 1.1, 2.0],
+    [3.1, -1.25, -1.9, 1.9, 1.0, 2.1],
+    [-1.4, -1.15, 3.1, 1.8, 0.9, 1.6],
+    [-1.5, -1.18, -3.2, 1.9, 0.95, 1.7],
+    [-4.2, -1.15, 2.1, 1.6, 0.85, 1.3],
+    [-4.3, -1.15, -2.1, 1.5, 0.82, 1.2],
+  ];
+  for (const [rx, ry, rz, sx, sy, sz] of rockClusters) {
+    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), rockMat);
+    boulder.scale.set(sx, sy, sz);
+    boulder.position.set(rx, ry, rz);
+    boulder.rotation.set(rx * 0.2, rz * 0.4, 0.1);
+    boulder.receiveShadow = true;
+    root.add(boulder);
+  }
+
+  // Enterable ground watchroom matching LIGHTHOUSE_ROOM_HALF = 2.65
+  const r = 2.65;
+  const wallT = 0.36;
+  const roomH = 4.2;
+  const doorW = 1.72;
+  const doorH = 2.38;
+  const sideZ = (r * 2 - doorW) * 0.5;
+
+  const interiorFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(r * 2 - 0.3, 0.06, r * 2 - 0.3),
+    stoneFloorMat,
+  );
+  interiorFloor.position.y = 0.03;
+  interiorFloor.receiveShadow = true;
+  root.add(interiorFloor);
+
+  // North, South, East solid walls
+  const nWall = new THREE.Mesh(new THREE.BoxGeometry(r * 2, roomH, wallT), masonryWhiteMat);
+  nWall.position.set(0, roomH * 0.5, -r + wallT * 0.5);
+  nWall.castShadow = true;
+  nWall.receiveShadow = true;
+  root.add(nWall);
+
+  const sWall = new THREE.Mesh(new THREE.BoxGeometry(r * 2, roomH, wallT), masonryWhiteMat);
+  sWall.position.set(0, roomH * 0.5, r - wallT * 0.5);
+  sWall.castShadow = true;
+  sWall.receiveShadow = true;
+  root.add(sWall);
+
+  const eWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH, r * 2 - wallT * 2), masonryWhiteMat);
+  eWall.position.set(r - wallT * 0.5, roomH * 0.5, 0);
+  eWall.castShadow = true;
+  eWall.receiveShadow = true;
+  root.add(eWall);
+
+  // West entrance wall split around doorway facing causeway (-X)
+  const wNorth = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH, sideZ), masonryWhiteMat);
+  wNorth.position.set(-r + wallT * 0.5, roomH * 0.5, -r + sideZ * 0.5);
+  wNorth.castShadow = true;
+  root.add(wNorth);
+
+  const wSouth = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH, sideZ), masonryWhiteMat);
+  wSouth.position.set(-r + wallT * 0.5, roomH * 0.5, r - sideZ * 0.5);
+  wSouth.castShadow = true;
+  root.add(wSouth);
+
+  const wTransom = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH - doorH, doorW), masonryWhiteMat);
+  wTransom.position.set(-r + wallT * 0.5, doorH + (roomH - doorH) * 0.5, 0);
+  wTransom.castShadow = true;
+  root.add(wTransom);
+
+  // Heavy painted door frame & open inward timber door
+  for (const s of [-1, 1]) {
+    const jamb = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.1, doorH + 0.08, 0.15), ironMat);
+    jamb.position.set(-r + wallT * 0.5, doorH * 0.5, s * (doorW * 0.5));
+    root.add(jamb);
+  }
+  const doorLintel = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.12, 0.18, doorW + 0.34), ironMat);
+  doorLintel.position.set(-r + wallT * 0.5, doorH + 0.09, 0);
+  root.add(doorLintel);
+
+  const openDoor = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.24, 1.05), woodMat);
+  openDoor.position.set(-r + 0.85, 1.14, -doorW * 0.5 - 0.03);
+  openDoor.rotation.y = -Math.PI * 0.44;
+  root.add(openDoor);
+
+  // Interior watchroom furniture: logbook desk, stool, tucked spiral-stair pillar & brass lantern rack
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.8, 1.55), woodMat);
+  desk.position.set(1.5, 0.43, -1.25);
+  desk.castShadow = true;
+  root.add(desk);
+
+  const logbook = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.06, 0.42),
+    new THREE.MeshStandardMaterial({ color: '#c9bc9f', roughness: 0.92 }),
+  );
+  logbook.position.set(1.42, 0.86, -1.25);
+  logbook.rotation.y = 0.24;
+  root.add(logbook);
+
+  const stairCore = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.58, roomH - 0.2, 10), ironMat);
+  stairCore.position.set(1.62, (roomH - 0.2) * 0.5, 1.55);
+  stairCore.castShadow = true;
+  root.add(stairCore);
+
+  const interiorLight = new THREE.PointLight('#f5ba68', 3.0, 9.2, 1.5);
+  interiorLight.position.set(-0.2, 2.85, 0);
+  interiorLight.castShadow = false;
+  root.add(interiorLight);
+
+  // Upper tower shaft, maritime stripe, gallery balcony, lantern room & dome (cutaway when inside)
+  const roofGroup = new THREE.Group();
+
+  const lowerCollar = new THREE.Mesh(new THREE.CylinderGeometry(2.62, 2.86, 0.55, 16), ironMat);
+  lowerCollar.position.y = roomH + 0.1;
+  lowerCollar.castShadow = true;
+  roofGroup.add(lowerCollar);
+
+  const shaftLower = new THREE.Mesh(new THREE.CylinderGeometry(2.22, 2.6, 5.2, 18), masonryWhiteMat);
+  shaftLower.position.y = roomH + 2.95;
+  shaftLower.castShadow = true;
+  shaftLower.receiveShadow = true;
+  roofGroup.add(shaftLower);
+
+  const shaftStripe = new THREE.Mesh(new THREE.CylinderGeometry(2.04, 2.24, 2.35, 18), stripeMat);
+  shaftStripe.position.y = roomH + 6.72;
+  shaftStripe.castShadow = true;
+  roofGroup.add(shaftStripe);
+
+  const shaftUpper = new THREE.Mesh(new THREE.CylinderGeometry(1.78, 2.04, 3.0, 18), masonryWhiteMat);
+  shaftUpper.position.y = roomH + 9.4;
+  shaftUpper.castShadow = true;
+  roofGroup.add(shaftUpper);
+
+  // Iron gallery deck & balustrade posts
+  const galleryY = roomH + 10.95;
+  const galleryDeck = new THREE.Mesh(new THREE.CylinderGeometry(2.55, 2.1, 0.34, 18), ironMat);
+  galleryDeck.position.y = galleryY;
+  galleryDeck.castShadow = true;
+  roofGroup.add(galleryDeck);
+
+  const railRing = new THREE.Mesh(new THREE.TorusGeometry(2.38, 0.055, 6, 20), ironMat);
+  railRing.rotation.x = Math.PI / 2;
+  railRing.position.y = galleryY + 0.92;
+  roofGroup.add(railRing);
+  for (let i = 0; i < 10; i += 1) {
+    const a = (i / 10) * Math.PI * 2;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.9, 6), ironMat);
+    post.position.set(Math.cos(a) * 2.38, galleryY + 0.48, Math.sin(a) * 2.38);
+    roofGroup.add(post);
+  }
+
+  // Lantern glass house
+  const lanternY = galleryY + 1.15;
+  const lanternGlass = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.42, 1.48, 2.05, 12),
+    new THREE.MeshStandardMaterial({
+      color: '#5a788a',
+      emissive: '#f5b041',
+      emissiveIntensity: 0.25,
+      transparent: true,
+      opacity: 0.56,
+      roughness: 0.14,
+      metalness: 0.2,
+    }),
+  );
+  lanternGlass.position.y = lanternY;
+  roofGroup.add(lanternGlass);
+
+  // Vertical mullions around the lantern glass
+  for (let i = 0; i < 6; i += 1) {
+    const a = (i / 6) * Math.PI * 2;
+    const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.1, 0.08), ironMat);
+    mullion.position.set(Math.cos(a) * 1.47, lanternY, Math.sin(a) * 1.47);
+    roofGroup.add(mullion);
+  }
+
+  // Copper dome cap & brass lightning finial
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(1.56, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+    copperMat,
+  );
+  dome.position.y = lanternY + 1.0;
+  dome.castShadow = true;
+  roofGroup.add(dome);
+
+  const finialBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 0.4, 8), brassMat);
+  finialBase.position.y = lanternY + 2.55;
+  roofGroup.add(finialBase);
+
+  const finialTip = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.72, 8), brassMat);
+  finialTip.position.y = lanternY + 3.05;
+  roofGroup.add(finialTip);
+
+  root.add(roofGroup);
+
+  // Rotating Fresnel lens & gentle warm amber sweeping beacon beams (kept visible above fog)
+  const beaconPivot = new THREE.Group();
+  beaconPivot.position.y = lanternY;
+
+  const lanternCoreMat = new THREE.MeshStandardMaterial({
+    color: '#ffefc2',
+    emissive: '#fbbf24',
+    emissiveIntensity: 2.6,
+    roughness: 0.2,
+    metalness: 0.12,
+  });
+  const lensCore = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.92, 12), lanternCoreMat);
+  beaconPivot.add(lensCore);
+
+  const brassRing = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.06, 6, 14), brassMat);
+  brassRing.rotation.x = Math.PI / 2;
+  beaconPivot.add(brassRing);
+
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: '#f7c56a',
+    transparent: true,
+    opacity: 0.11,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+  const beamGeo = new THREE.ConeGeometry(4.4, 28, 16, 1, true);
+  beamGeo.translate(0, -14, 0);
+  beamGeo.rotateZ(Math.PI / 2);
+
+  const beamEast = new THREE.Mesh(beamGeo, beamMat);
+  beamEast.rotation.z = -0.14;
+  beaconPivot.add(beamEast);
+
+  const beamWest = new THREE.Mesh(beamGeo, beamMat);
+  beamWest.rotation.y = Math.PI;
+  beamWest.rotation.z = -0.14;
+  beaconPivot.add(beamWest);
+
+  const beaconLight = new THREE.PointLight('#fbbf24', 28, 28, 1.3);
+  beaconLight.castShadow = false;
+  beaconPivot.add(beaconLight);
+
+  root.add(beaconPivot);
+
+  return {
+    root,
+    roofGroup,
+    beaconPivot,
+    beaconLight,
+    interiorLight,
+    lanternCoreMat,
+  };
+}
+
+
+
 

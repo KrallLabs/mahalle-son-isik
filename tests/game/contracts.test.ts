@@ -1,25 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as simulation from '../../src/game/simulation.ts';
 import {
   advanceRouteProgress,
   canActivateGenerator,
   clampToStreet,
-  drainLight,
   GENERATOR_INTERACT_DIST,
   isRunReadyToExtract,
   LANTERN_REVEAL_RADIUS_NORMAL,
-  LIGHT_DRAIN_FOCUSED_PER_SEC,
-  LIGHT_DRAIN_NORMAL_PER_SEC,
   MAX_FRAME_DELTA_SEC,
-  MAX_LIGHT_ENERGY,
   MAX_STEP_PER_FRAME,
   MOVE_SPEED,
   movementStepForFrame,
   NODE_INTERACT_RADIUS,
-  rechargeLight,
   RouteNodeState,
+  setLanternBasicFocus,
+  stepLanternBasicState,
   stepToward,
   STREET_BOUNDS,
+  toggleLanternBasicState,
 } from '../../src/game/simulation.ts';
 import { AabbCollider } from '../../src/game/types.ts';
 
@@ -116,29 +115,53 @@ test('canActivateGenerator_needsFullRouteAndProximity', () => {
   assert.equal(canActivateGenerator(genPos, genPos, makeRouteNodes([true, true, true]), true), false);
 });
 
-test('drainLight_reachesZeroAndStops', () => {
-  // Normal drain
-  const afterNormal = drainLight(50, true, false, 0.05);
-  assert.equal(afterNormal, 50 - LIGHT_DRAIN_NORMAL_PER_SEC * 0.05);
+// Replaces legacy drainLight_reachesZeroAndStops contract after Aşama 1 removed lantern energy/battery mechanics.
+test('lantern_neverConsumesEnergyOrAutoTurnsOff', () => {
+  // Forbidden energy/battery/drain/recharge symbols must remain absent from simulation
+  assert.equal('MAX_LIGHT_ENERGY' in simulation, false);
+  assert.equal('LIGHT_DRAIN_NORMAL_PER_SEC' in simulation, false);
+  assert.equal('LIGHT_DRAIN_FOCUSED_PER_SEC' in simulation, false);
+  assert.equal('LIGHT_RECHARGE_OFF_PER_SEC' in simulation, false);
+  assert.equal('drainLight' in simulation, false);
+  assert.equal('rechargeLight' in simulation, false);
 
-  // Focused drain is faster than normal drain
-  const afterFocused = drainLight(50, true, true, 0.05);
-  assert.equal(afterFocused, 50 - LIGHT_DRAIN_FOCUSED_PER_SEC * 0.05);
-  assert.ok(afterFocused < afterNormal);
-
-  // Lantern off stops draining
-  assert.equal(drainLight(42, false, false, 0.05), 42);
-  assert.equal(drainLight(42, false, true, 0.05), 42);
-
-  // Hits 0 and never goes negative
-  let energy = 0.08;
-  for (let i = 0; i < 20; i += 1) {
-    energy = drainLight(energy, true, true, 0.05);
+  // Extended sustained use (both normal and focused) never shuts the lantern off
+  let normalState = { on: true, focused: false };
+  let focusedState = { on: true, focused: true };
+  for (let i = 0; i < 6000; i += 1) {
+    normalState = stepLanternBasicState(normalState, 0.05);
+    focusedState = stepLanternBasicState(focusedState, 0.05);
   }
-  assert.equal(energy, 0);
+  assert.deepEqual(normalState, { on: true, focused: false });
+  assert.deepEqual(focusedState, { on: true, focused: true });
 
-  // Calm recharge stops at MAX_LIGHT_ENERGY
-  assert.equal(rechargeLight(MAX_LIGHT_ENERGY - 0.01, 0.05, 1), MAX_LIGHT_ENERGY);
+  // Extreme or malformed delta values never force the lantern off
+  assert.deepEqual(stepLanternBasicState({ on: true, focused: true }, 9999), { on: true, focused: true });
+  assert.deepEqual(stepLanternBasicState({ on: true, focused: true }, Number.NaN), { on: true, focused: true });
+  assert.deepEqual(stepLanternBasicState({ on: true, focused: true }, -10), { on: true, focused: true });
+});
+
+test('lantern_togglesAndFocusesWithoutEnergyGateOrCooldown', () => {
+  let state = { on: true, focused: true };
+
+  // Turning off clears focus cleanly
+  state = toggleLanternBasicState(state, false);
+  assert.deepEqual(state, { on: false, focused: false });
+
+  // Focusing while off stays inactive
+  state = setLanternBasicFocus(state, true);
+  assert.deepEqual(state, { on: false, focused: false });
+
+  // Re-opening works immediately with zero wait/recharge requirement
+  state = toggleLanternBasicState(state, true);
+  assert.deepEqual(state, { on: true, focused: false });
+
+  // Focusing while on activates immediately
+  state = setLanternBasicFocus(state, true);
+  assert.deepEqual(state, { on: true, focused: true });
+
+  // Stepping while off stays off (no auto-recharge / side effects)
+  assert.deepEqual(stepLanternBasicState({ on: false, focused: true }, 0.05), { on: false, focused: false });
 });
 
 test('movementStepForFrame_scalesWithDelta', () => {

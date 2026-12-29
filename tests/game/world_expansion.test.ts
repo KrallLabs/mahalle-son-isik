@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PHYSICAL_TRACE_DEFS } from '../../src/game/physicalMemoryTrace.ts';
 import {
   PLAYER_RADIUS,
   pointCollides,
@@ -7,9 +8,11 @@ import {
 } from '../../src/game/simulation.ts';
 import {
   CAMERA_BLOCKER_COLLIDERS,
+  ENTERABLE_HOUSE_SPECS,
   GENERATOR_POS,
   getZoneAt,
   isInsideWalkableZones,
+  LIGHTHOUSE_CENTER,
   LOCKED_HOUSE_CENTER,
   PLAYER_SPAWN,
   resolveCameraObstruction,
@@ -89,14 +92,14 @@ test('stepInWorld_blocksEnteringSeaBeyondCurbAndPier', () => {
 });
 
 test('stepInWorld_preventsPassingThroughSolidObstacles', () => {
-  const lockedHouse = WORLD_OBSTACLES.find((o) => o.id === 'locked_house')!;
-  let pos = { x: -7.0, z: -5.0 };
+  const lockedHouseWall = WORLD_OBSTACLES.find((o) => o.id === 'locked_house_wall_es')!;
+  let pos = { x: -7.0, z: -3.2 };
   for (let i = 0; i < 50; i += 1) {
-    pos = stepInWorld(pos, { x: -12.0, z: -5.0 }, 0.35, WORLD_COLLIDERS, WALKABLE_ZONES, PLAYER_RADIUS);
+    pos = stepInWorld(pos, { x: -12.0, z: -3.2 }, 0.35, WORLD_COLLIDERS, WALKABLE_ZONES, PLAYER_RADIUS);
   }
   assert.ok(
-    pos.x >= lockedHouse.collider.maxX + PLAYER_RADIUS - 0.02,
-    `Player penetrated locked house wall: x=${pos.x}`,
+    pos.x >= lockedHouseWall.collider.maxX + PLAYER_RADIUS - 0.02,
+    `Player penetrated solid locked house wall: x=${pos.x}`,
   );
 
   // Fallen planks on street block straight line through center without tunneling
@@ -144,9 +147,9 @@ test('worldLayout_distributesThreeCableNodesAcrossDistinctZonesAndAllAreReachabl
     );
   }
 
-  // Verify relocated sheltered generator does not overlap nearby barrels or courtyard fence
+  // Verify relocated sheltered generator does not overlap nearby barrels or courtyard fence/house walls
   const gen = WORLD_OBSTACLES.find((o) => o.id === 'generator')!.collider;
-  for (const otherId of ['barrels_street_north', 'fence_courtyard_north', 'locked_house']) {
+  for (const otherId of ['barrels_street_north', 'fence_courtyard_north', 'locked_house_wall_n', 'locked_house_wall_en']) {
     const other = WORLD_OBSTACLES.find((o) => o.id === otherId)!.collider;
     const overlaps =
       gen.minX < other.maxX &&
@@ -156,3 +159,109 @@ test('worldLayout_distributesThreeCableNodesAcrossDistinctZonesAndAllAreReachabl
     assert.equal(overlaps, false, `Generator overlaps ${otherId}`);
   }
 });
+
+test('worldLayout_connectsAllExpandedZonesAndHasNoOverlappingObstacles', () => {
+  const uniqueZoneIds = new Set(WALKABLE_ZONES.map((z) => z.id));
+  for (const expectedId of [
+    'street',
+    'house',
+    'locked_house_interior',
+    'house_south',
+    'house_north',
+    'house_west',
+    'pier',
+    'pier_end',
+    'north_yard',
+    'south_plaza',
+    'lighthouse',
+  ]) {
+    assert.ok(uniqueZoneIds.has(expectedId as never), `Missing zone id ${expectedId}`);
+  }
+
+  const targets = [
+    { label: 'pier_end', x: 28.4, z: -7.2 },
+    { label: 'north_yard', x: -12.0, z: -22.5 },
+    { label: 'south_plaza', x: -10.2, z: 20.8 },
+    { label: 'west_back_garden', x: -21.0, z: -5.0 },
+    { label: 'lighthouse_causeway', x: 34.0, z: -7.2 },
+    { label: 'lighthouse_interior', x: LIGHTHOUSE_CENTER.x - 0.5, z: LIGHTHOUSE_CENTER.z },
+  ];
+  for (const t of targets) {
+    assert.ok(
+      canReach(PLAYER_SPAWN, { x: t.x, z: t.z }),
+      `Expanded zone ${t.label} (${t.x}, ${t.z}) is not reachable from PLAYER_SPAWN`,
+    );
+  }
+
+  for (let i = 0; i < WORLD_OBSTACLES.length; i += 1) {
+    for (let j = i + 1; j < WORLD_OBSTACLES.length; j += 1) {
+      const a = WORLD_OBSTACLES[i].collider;
+      const b = WORLD_OBSTACLES[j].collider;
+      const overlaps =
+        a.minX < b.maxX &&
+        a.maxX > b.minX &&
+        a.minZ < b.maxZ &&
+        a.maxZ > b.minZ;
+      assert.equal(
+        overlaps,
+        false,
+        `Obstacles ${WORLD_OBSTACLES[i].id} and ${WORLD_OBSTACLES[j].id} overlap`,
+      );
+    }
+  }
+});
+
+test('worldLayout_allFourHousesAndLighthouseAreEnterableThroughDoorways', () => {
+  for (const house of ENTERABLE_HOUSE_SPECS) {
+    assert.ok(
+      canReach(PLAYER_SPAWN, { x: house.x, z: house.z }),
+      `Cannot walk into enterable house ${house.id} at (${house.x}, ${house.z})`,
+    );
+  }
+  assert.ok(
+    canReach(PLAYER_SPAWN, { x: LIGHTHOUSE_CENTER.x - 0.6, z: LIGHTHOUSE_CENTER.z }),
+    'Cannot walk across causeway into lighthouse watchroom',
+  );
+  assert.equal(getZoneAt(LIGHTHOUSE_CENTER.x - 0.6, LIGHTHOUSE_CENTER.z, WALKABLE_ZONES).id, 'lighthouse');
+});
+
+test('worldLayout_allDistributedPhysicalTracesAreWalkableAndReachable', () => {
+  assert.ok(PHYSICAL_TRACE_DEFS.length >= 24);
+  const zoneIdsCovered = new Set<string>();
+  for (const trace of PHYSICAL_TRACE_DEFS) {
+    assert.ok(
+      isInsideWalkableZones(trace.x, trace.z, WALKABLE_ZONES),
+      `Trace ${trace.id} (${trace.x}, ${trace.z}) lies outside walkable zones`,
+    );
+    assert.equal(
+      pointCollides(trace.x, trace.z, WORLD_COLLIDERS, 0.25),
+      false,
+      `Trace ${trace.id} (${trace.x}, ${trace.z}) sits inside a solid obstacle collider`,
+    );
+    assert.ok(
+      canReach(PLAYER_SPAWN, { x: trace.x, z: trace.z }),
+      `Trace ${trace.id} (${trace.x}, ${trace.z}) is unreachable from PLAYER_SPAWN`,
+    );
+    zoneIdsCovered.add(getZoneAt(trace.x, trace.z, WALKABLE_ZONES).id);
+  }
+
+  for (const requiredZone of [
+    'street',
+    'house',
+    'locked_house_interior',
+    'house_south',
+    'house_north',
+    'house_west',
+    'pier',
+    'pier_end',
+    'north_yard',
+    'south_plaza',
+    'lighthouse',
+  ]) {
+    assert.ok(
+      zoneIdsCovered.has(requiredZone),
+      `Expected at least one physical trace in zone ${requiredZone}`,
+    );
+  }
+});
+

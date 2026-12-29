@@ -267,6 +267,108 @@ export class CoastalAudio {
     osc.stop(now + 0.75);
   }
 
+  playLanternToggle(on: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    // Short mechanical brass latch click (higher crisp click on open, lower muted latch on close)
+    const latch = this.ctx.createOscillator();
+    const latchFilter = this.ctx.createBiquadFilter();
+    const latchGain = this.ctx.createGain();
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(on ? 520 : 340, now);
+    latch.frequency.exponentialRampToValueAtTime(on ? 190 : 115, now + 0.045);
+
+    latchFilter.type = 'bandpass';
+    latchFilter.frequency.setValueAtTime(on ? 950 : 620, now);
+    latchFilter.Q.setValueAtTime(2.2, now);
+
+    latchGain.gain.setValueAtTime(0.001, now);
+    latchGain.gain.linearRampToValueAtTime(on ? 0.085 : 0.068, now + 0.005);
+    latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+
+    latch.connect(latchFilter);
+    latchFilter.connect(latchGain);
+    latchGain.connect(this.masterGain);
+    latch.start(now);
+    latch.stop(now + 0.065);
+
+    if (on) {
+      // Soft subtle glass/warmth settle when the amber wick comes back up
+      const settle = this.ctx.createOscillator();
+      const settleGain = this.ctx.createGain();
+      settle.type = 'sine';
+      settle.frequency.setValueAtTime(220, now + 0.02);
+      settle.frequency.exponentialRampToValueAtTime(261.63, now + 0.11);
+
+      settleGain.gain.setValueAtTime(0.001, now + 0.02);
+      settleGain.gain.linearRampToValueAtTime(0.026, now + 0.05);
+      settleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+      settle.connect(settleGain);
+      settleGain.connect(this.masterGain);
+      settle.start(now + 0.02);
+      settle.stop(now + 0.15);
+    }
+  }
+
+  playSpatialEcho(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    // Gentle low distant timber/water resonance fading softly over ~2.4s
+    const body = this.ctx.createOscillator();
+    const harmonic = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    body.type = 'sine';
+    body.frequency.setValueAtTime(146.83, now);
+    body.frequency.exponentialRampToValueAtTime(138.59, now + 2.2);
+
+    harmonic.type = 'triangle';
+    harmonic.frequency.setValueAtTime(220.0, now + 0.12);
+    harmonic.frequency.exponentialRampToValueAtTime(207.65, now + 2.1);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.exponentialRampToValueAtTime(220, now + 2.3);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.45);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 2.45);
+
+    body.connect(filter);
+    harmonic.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+
+    body.start(now);
+    harmonic.start(now + 0.12);
+    body.stop(now + 2.5);
+    harmonic.stop(now + 2.4);
+  }
+
+  playHumanReactionSoft(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const notes = [293.66, 261.63]; // Calm descending D4 -> C4 sigh
+    for (let i = 0; i < notes.length; i++) {
+      const start = now + i * 0.22;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i], start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.042, start + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 1.05);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 1.1);
+    }
+  }
+
   stopGeneratorHum(): void {
     if (this.generatorOsc && this.generatorGain && this.ctx) {
       const now = this.ctx.currentTime;

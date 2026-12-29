@@ -15,10 +15,14 @@ import {
   createInitialNodePuzzleSnapshot,
   RouteNodeId,
 } from './game/nodePuzzles';
+import { createIdleElectricalReading } from './game/electricalMemoryAdapter';
+import { createEmptyFieldNotebookSnapshot } from './game/fieldNotebook';
+import { createInitialHumanMemorySnapshot } from './game/humanMemory';
+import { createEmptyLanternContextSnapshot } from './game/memoryLantern';
+import { createInitialSpatialMemorySnapshot } from './game/spatialMemory';
 import {
   DEFAULT_CAMERA_PITCH,
   DEFAULT_CAMERA_SENSITIVITY,
-  MAX_LIGHT_ENERGY,
 } from './game/simulation';
 import { CharacterGender, GameSnapshot, MoveInput } from './game/types';
 
@@ -56,8 +60,6 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   nearBarrier: false,
   lanternOn: true,
   lanternFocused: false,
-  lightEnergy: MAX_LIGHT_ENERGY,
-  maxLightEnergy: MAX_LIGHT_ENERGY,
   generatorStarted: false,
   lampLit: false,
   powerProgress: 0,
@@ -76,6 +78,11 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
     nearClueDetail: null,
   },
   nodePuzzle: createInitialNodePuzzleSnapshot(),
+  notebook: createEmptyFieldNotebookSnapshot(),
+  spatialMemory: createInitialSpatialMemorySnapshot(),
+  humanMemory: createInitialHumanMemorySnapshot(),
+  electricalReading: createIdleElectricalReading(),
+  lanternContext: createEmptyLanternContextSnapshot(),
 };
 
 function makeFinishRequestId(): string {
@@ -274,6 +281,34 @@ export const App: React.FC = () => {
     engineRef.current?.resetRoadsideRelay();
   }, []);
 
+  const handleInspectTrace = useCallback(() => {
+    engineRef.current?.inspectActiveTrace();
+  }, []);
+
+  const handleDismissNotebookNotice = useCallback(() => {
+    engineRef.current?.dismissNotebookNotice();
+  }, []);
+
+  const handleTriggerSpatialEcho = useCallback(() => {
+    engineRef.current?.triggerSpatialEcho();
+  }, []);
+
+  const handleOpenHumanDialogue = useCallback(() => {
+    engineRef.current?.openHumanDialogue();
+  }, []);
+
+  const handleCloseHumanDialogue = useCallback(() => {
+    engineRef.current?.closeHumanDialogue();
+  }, []);
+
+  const handleAskHumanAboutEvidence = useCallback(() => {
+    engineRef.current?.askHumanAboutEvidence();
+  }, []);
+
+  const handleCycleLanternContext = useCallback((direction: 1 | -1) => {
+    engineRef.current?.cycleLanternContext(direction);
+  }, []);
+
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#08131d]">
       <div ref={mountRef} className="h-full w-full" />
@@ -300,6 +335,13 @@ export const App: React.FC = () => {
         onToggleHouseSwitch={handleToggleHouseSwitch}
         onToggleRoadsideRelay={handleToggleRoadsideRelay}
         onResetRoadsideRelay={handleResetRoadsideRelay}
+        onInspectTrace={handleInspectTrace}
+        onDismissNotebookNotice={handleDismissNotebookNotice}
+        onTriggerSpatialEcho={handleTriggerSpatialEcho}
+        onOpenHumanDialogue={handleOpenHumanDialogue}
+        onCloseHumanDialogue={handleCloseHumanDialogue}
+        onAskHumanAboutEvidence={handleAskHumanAboutEvidence}
+        onCycleLanternContext={handleCycleLanternContext}
       />
     </main>
   );

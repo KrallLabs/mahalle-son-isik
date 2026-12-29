@@ -1,5 +1,10 @@
+import type { ElectricalReading } from './electricalMemoryAdapter';
+import type { FieldNotebookSnapshot } from './fieldNotebook';
 import type { GeneratorPuzzleSnapshotData } from './generatorPuzzle';
+import type { HumanMemorySnapshot } from './humanMemory';
+import type { LanternContextSnapshot } from './memoryLantern';
 import type { NodePuzzleSnapshotData } from './nodePuzzles';
+import type { SpatialMemorySnapshot } from './spatialMemory';
 
 export type GamePhase = 'title' | 'playing' | 'powered' | 'completed';
 
@@ -37,7 +42,18 @@ export interface GameSnapshot {
   cameraYaw: number;
   cameraPitch: number;
   cameraSensitivity: number;
-  currentZone: 'street' | 'house' | 'pier';
+  currentZone:
+    | 'street'
+    | 'house'
+    | 'locked_house_interior'
+    | 'house_south'
+    | 'house_north'
+    | 'house_west'
+    | 'pier'
+    | 'pier_end'
+    | 'north_yard'
+    | 'south_plaza'
+    | 'lighthouse';
   currentZoneLabel: string;
   lightingZones: LightingZoneStatus;
   discoveredCount: number;
@@ -49,8 +65,6 @@ export interface GameSnapshot {
   nearBarrier: boolean;
   lanternOn: boolean;
   lanternFocused: boolean;
-  lightEnergy: number; // 0 to 100
-  maxLightEnergy: number;
   generatorStarted: boolean;
   lampLit: boolean;
   powerProgress: number;
@@ -61,6 +75,11 @@ export interface GameSnapshot {
   contextLost: boolean;
   generatorPuzzle: GeneratorPuzzleSnapshotData;
   nodePuzzle: NodePuzzleSnapshotData;
+  notebook: FieldNotebookSnapshot;
+  spatialMemory: SpatialMemorySnapshot;
+  humanMemory: HumanMemorySnapshot;
+  electricalReading: ElectricalReading;
+  lanternContext: LanternContextSnapshot;
 }
 
 export interface MoveInput {

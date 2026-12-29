@@ -11,7 +11,7 @@
     "android:sync": "npm run build:android:web && (test -d android || npx cap add android) && npx cap sync android",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "test": "tsx --test tests/game/contracts.test.ts tests/game/world_expansion.test.ts tests/game/controls_and_camera.test.ts tests/game/generator_puzzle.test.ts tests/game/node_puzzles.test.ts tests/game/house_lighting.test.ts"
+    "test": "tsx --test tests/game/contracts.test.ts tests/game/world_expansion.test.ts tests/game/controls_and_camera.test.ts tests/game/generator_puzzle.test.ts tests/game/node_puzzles.test.ts tests/game/house_lighting.test.ts tests/game/physical_trace.test.ts tests/game/cable_route.test.ts tests/game/spatial_memory.test.ts tests/game/human_memory.test.ts tests/game/electrical_adapter.test.ts tests/game/memory_lantern.test.ts"
   },
   "dependencies": {
     "@capacitor/android": "8.7.2",
