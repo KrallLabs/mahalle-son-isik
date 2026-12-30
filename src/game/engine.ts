@@ -2,6 +2,42 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CoastalAudio } from './audio';
 import {
+  evaluateMelahatFloor,
+  getActiveCollidersForMelahatFloor,
+  getMelahatDoorRotationY,
+  getMelahatElevationAt,
+  getMelahatStairProgress,
+  getMelahatWallCutawayVisibility,
+  isNearMelahatDivan,
+  isNearMelahatDoor,
+  isNearMelahatFigure,
+  isOnMelahatStairs,
+  MELAHAT_DIVAN_SIT_LOCAL,
+  MELAHAT_DIVAN_STAND_LOCAL,
+  MELAHAT_HOUSE_CENTER,
+  MELAHAT_OPENING_DIALOGUE_LINES,
+  MELAHAT_REVISIT_LINES,
+  MELAHAT_SECOND_FLOOR_Y,
+  MelahatFloor,
+  shouldShowMelahatUpperFloor,
+} from './melahatHouse';
+import {
+  createMelahatTwoStoryHouse,
+  MelahatTwoStoryHouseRig,
+} from './melahatHouseModel';
+import {
+  computeCoastalPathAudio,
+  evaluateStormBoatPose,
+  getStormFoamOpacity,
+  getStormWaveScale,
+} from './openingEnvironment';
+import {
+  createOpeningEnvironmentGroup,
+  createStormSinkingBoat,
+  OpeningEnvironmentRig,
+  StormSinkingBoatRig,
+} from './openingEnvironmentModels';
+import {
   CableNodeMarkerRig,
   CoastalHouseRig,
   CoastalTreeRig,
@@ -11,6 +47,7 @@ import {
   createCoastalHouse,
   createCoastalTree,
   createCrateAndBarrelCluster,
+  createDormantGroundLantern,
   createExplorerCharacter,
   createFallenLeaves,
   createFallenPlanksCluster,
@@ -19,6 +56,7 @@ import {
   createHouseWallJunctionBox,
   createLighthouse,
   createLockedHouse,
+  createMelahatSafeHavenProps,
   createMistBanks,
   createPerimeterStoneWall,
   createPierBollard,
@@ -31,11 +69,13 @@ import {
   createStorageShed,
   createStreetLamp,
   createUtilityPole,
+  DormantLanternRig,
   ExplorerRig,
   FallenLeavesRig,
   GeneratorRig,
   LighthouseRig,
   LockedHouseRig,
+  MelahatSafeHavenRig,
   MistBankItem,
   PierLampRig,
   StreetLampRig,
@@ -66,13 +106,41 @@ import { evaluateElectricalLanternReading } from './electricalMemoryAdapter';
 import { HumanMemoryController } from './humanMemory';
 import { HumanMemoryRig } from './humanMemoryRig';
 import {
-  cycleContextualLayer,
-  LanternLayerId,
+  InventoryItemId,
+  InventorySection,
+  InventorySystem,
+  resolveRightArmRotationX,
+} from './inventory';
+import {
+  AutoLanternModeController,
+  evaluateDistanceWithHysteresis,
+  MEMORY_ENTER_RADIUS_M,
+  MEMORY_EXIT_RADIUS_M,
   resolveContextualLayer,
+  TRACE_ENTER_RADIUS_M,
+  TRACE_EXIT_RADIUS_M,
 } from './memoryLantern';
+import {
+  computeBoundedLanternLightDistance,
+  LanternOcclusionCache,
+} from './occlusion';
 import { PhysicalMemoryTrace } from './physicalMemoryTrace';
-import { getSpatialMemoryAnchor, SpatialMemoryController } from './spatialMemory';
+import {
+  getSpatialMemoryAnchor,
+  SPATIAL_MEMORY_ANCHORS,
+  SpatialMemoryController,
+} from './spatialMemory';
 import { SpatialMemoryRig } from './spatialMemoryRig';
+import {
+  MELAHAT_HOUSE_ID,
+  MELAHAT_PORCH_LIGHT_POS,
+  OPENING_AWAKENING_DURATION_SEC,
+  OPENING_LANTERN_POS,
+  OPENING_STORM_DURATION_SEC,
+  OPENING_TRACE_IDS,
+  OPENING_WAKE_POS,
+  OpeningChapterController,
+} from './openingChapter';
 import {
   clearPuzzleRecord,
   loadPuzzleRecord,
@@ -107,7 +175,9 @@ import { CharacterGender, GamePhase, GameSnapshot, MoveInput, RouteNodeStatus } 
 import {
   CAMERA_BLOCKER_COLLIDERS,
   ENTERABLE_HOUSE_SPECS,
+  evaluateInteriorHysteresis,
   GENERATOR_POS,
+  getEnterableHouseSpec,
   getZoneAt,
   HERO_STREETLAMP_POS,
   LIGHTHOUSE_CENTER,
@@ -187,18 +257,47 @@ export class CoastalStreetEngine {
   private readonly floatingBoats: Array<{ mesh: THREE.Group; baseY: number; phase: number }> = [];
   private readonly cableRoute: CableRouteSystem;
   private lanternRevealRadius = LANTERN_REVEAL_RADIUS_NORMAL;
-  private lanternActiveFloat = 1;
+  private lanternActiveFloat = 0;
+  private lanternDrawProgress = 0;
+  private readonly autoMode = new AutoLanternModeController();
+  private readonly occlusionCache = new LanternOcclusionCache();
+  private readonly lanternTargetColor = new THREE.Color(0xffc078);
+  private traceProximityActive = false;
+  private memoryProximityActive = false;
+  private latchedMemoryAnchorId: string | null = null;
   private readonly memoryTrace: PhysicalMemoryTrace;
   private readonly notebook = new FieldNotebook();
+  private readonly inventory = new InventorySystem();
+  private transientHoldTimerSec = 0;
   private readonly spatialMemory = new SpatialMemoryController();
   private readonly spatialMemoryRig: SpatialMemoryRig;
   private readonly humanMemory = new HumanMemoryController();
   private readonly humanMemoryRig: HumanMemoryRig;
+  private readonly opening = new OpeningChapterController();
+  private readonly dormantLantern: DormantLanternRig;
+  private readonly melahatHaven: MelahatSafeHavenRig;
+  private melahatHouseRig: MelahatTwoStoryHouseRig | null = null;
+  private melahatFloor: MelahatFloor = 0;
+  private melahatDoorOpen = true;
+  private melahatDoorOpenAmount = 1;
+  private prevInMelahatHouse = false;
+  private melahatResting = false;
+  private melahatDialogueOpen = false;
+  private melahatDialogueMode: 'opening' | 'revisit' = 'opening';
+  private melahatDialogueStep = 0;
+  private melahatOpeningDialogueSeen = false;
+  private smoothedCold = 0;
+  private readonly stormBoatRig: StormSinkingBoatRig;
+  private readonly openingEnv: OpeningEnvironmentRig;
+  private stormCreakCooldownSec = 0;
+  private readonly observedShoreTraces = new Set<string>();
+  private lastThunderFlag = false;
+  private breathCooldownSec = 0;
   private readonly puzzle = new GeneratorPuzzle();
   private readonly nodePuzzles = new NodePuzzleController();
   private readonly houseLighting = new HouseLightingSequence();
   private readonly routeNodes: InternalRouteNode[] = [];
-  private readonly seaUniforms = { uTime: { value: 0 } };
+  private readonly seaUniforms = { uTime: { value: 0 }, uWaveAmp: { value: 1.0 } };
   private readonly rainMotes: THREE.Points;
 
   private readonly keysPressed = new Set<string>();
@@ -219,12 +318,13 @@ export class CoastalStreetEngine {
   private walkCycle = 0;
   private footstepAccum = 0;
 
-  private lanternOn = true;
+  private lanternOn = false;
   private lanternFocused = false;
-  private lanternLayerOverride: LanternLayerId | null = null;
   private activeInspectTarget: ActiveTraceInspectTarget | null = null;
   private lastLoggedNotice: NotebookLoggedNotice | null = null;
   private noticeTimerSec = 0;
+  private inventoryNoticeTimerSec = 0;
+  private readonly interiorPresence = new Map<string, boolean>();
   private nearGenerator = false;
   private canActivateGen = false;
   private nearBarrier = false;
@@ -324,6 +424,24 @@ export class CoastalStreetEngine {
     this.buildCableRoute();
     this.memoryTrace = new PhysicalMemoryTrace(this.textures);
     this.scene.add(this.memoryTrace.root);
+
+    this.dormantLantern = createDormantGroundLantern(this.textures);
+    this.dormantLantern.root.position.set(OPENING_LANTERN_POS.x, 0, OPENING_LANTERN_POS.z);
+    this.dormantLantern.root.visible = false;
+    this.scene.add(this.dormantLantern.root);
+
+    this.melahatHaven = createMelahatSafeHavenProps(this.textures);
+    this.scene.add(this.melahatHaven.root);
+
+    this.stormBoatRig = createStormSinkingBoat(this.textures);
+    this.stormBoatRig.root.position.set(24, -0.75, 8);
+    this.stormBoatRig.root.rotation.y = Math.PI * 0.25;
+    this.stormBoatRig.root.visible = false;
+    this.scene.add(this.stormBoatRig.root);
+
+    this.openingEnv = createOpeningEnvironmentGroup(this.textures);
+    this.scene.add(this.openingEnv.root);
+
     this.rainMotes = this.buildMistParticles();
 
     // Hydrate saved puzzle progress so generator state & street lights stay consistent across reloads
@@ -387,13 +505,15 @@ export class CoastalStreetEngine {
     });
     seaMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.seaUniforms.uTime;
-      shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader;
+      shader.uniforms.uWaveAmp = this.seaUniforms.uWaveAmp;
+      shader.vertexShader = 'uniform float uTime;\nuniform float uWaveAmp;\n' + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace(
         '#include <begin_vertex>',
         `
         #include <begin_vertex>
-        transformed.y += sin(position.x * 0.24 + uTime * 1.1) * 0.11
-                       + cos(position.z * 0.30 + uTime * 0.85) * 0.09;
+        transformed.y += (sin(position.x * 0.24 + uTime * 1.1) * 0.11
+                        + cos(position.z * 0.30 + uTime * 0.85) * 0.09
+                        + sin((position.x * 0.17 - position.z * 0.21) + uTime * 1.65) * 0.045) * uWaveAmp;
         `,
       );
     };
@@ -543,12 +663,20 @@ export class CoastalStreetEngine {
       [-24.2, -23.8, 6.4, 6.6, 5.0, '#5a6f7c', true],
       [-31.2, -5.0, 6.6, 8.2, 6.0, '#566c7a', false],
     ];
-    for (const [x, z, w, d, h, tint, withSpill] of backdropConfigs) {
-      const houseRig = createCoastalHouse(w, d, h, tint, this.textures, false, withSpill);
-      houseRig.root.position.set(x, 0, z);
-      this.scene.add(houseRig.root);
-      this.backdropHouses.push(houseRig);
-    }
+    backdropConfigs.forEach(([x, z, w, d, h, tint, withSpill], idx) => {
+      if (BACKDROP_HOUSE_IDS[idx] === 'house_south') {
+        const melahatRig = createMelahatTwoStoryHouse(this.textures);
+        melahatRig.root.position.set(x, 0, z);
+        this.scene.add(melahatRig.root);
+        this.melahatHouseRig = melahatRig;
+        this.backdropHouses.push(melahatRig);
+      } else {
+        const houseRig = createCoastalHouse(w, d, h, tint, this.textures, false, withSpill);
+        houseRig.root.position.set(x, 0, z);
+        this.scene.add(houseRig.root);
+        this.backdropHouses.push(houseRig);
+      }
+    });
   }
 
   private buildLockedHouseZone(): LockedHouseRig {
@@ -851,10 +979,14 @@ export class CoastalStreetEngine {
 
     if (e.code === 'KeyE' || e.code === 'Enter') {
       if (this.phase === 'playing') {
+        if (this.opening.isActive() && this.opening.toSnapshot().canPickUpLantern) {
+          this.pickUpOpeningLantern();
+          return;
+        }
         if (this.openNodeId) {
           return;
         }
-        if (this.nearNodeId) {
+        if (this.nearNodeId && !this.opening.isActive()) {
           const nextNode = this.getNextUndiscoveredNode();
           const target = this.routeNodes.find((n) => n.id === this.nearNodeId);
           if (target && !target.discovered && nextNode && nextNode.id === target.id) {
@@ -862,7 +994,7 @@ export class CoastalStreetEngine {
             return;
           }
         }
-        if (this.nearGenerator && !this.generatorStarted) {
+        if (this.nearGenerator && !this.generatorStarted && !this.opening.isActive()) {
           if (this.puzzle.canStartGeneratorNow()) {
             this.activateGenerator();
           } else {
@@ -880,10 +1012,14 @@ export class CoastalStreetEngine {
       }
     }
     if (e.code === 'KeyF' && this.phase === 'playing') {
-      this.toggleLantern();
+      if (!this.opening.isActive() || this.opening.isLanternFound()) {
+        this.toggleLantern();
+      }
     }
     if (e.code === 'Space' && this.phase === 'playing') {
-      this.setLanternFocus(true);
+      if (!this.opening.isActive() || this.opening.isLanternFound()) {
+        this.setLanternFocus(true);
+      }
     }
   };
 
@@ -920,13 +1056,174 @@ export class CoastalStreetEngine {
   public startGame(): void {
     this.audio.unlock();
     if (this.phase === 'title') {
-      this.phase = this.lampLit ? 'completed' : this.generatorStarted ? 'powered' : 'playing';
-      if (this.lampLit) {
-        this.completionDismissed = true;
+      if (!this.opening.isCompleted()) {
+        this.observedShoreTraces.clear();
+        this.interiorPresence.clear();
+        this.melahatFloor = 0;
+        this.melahatDoorOpen = true;
+        this.melahatDoorOpenAmount = 1;
+        this.prevInMelahatHouse = false;
+        this.melahatResting = false;
+        this.melahatDialogueOpen = false;
+        this.melahatDialogueMode = 'opening';
+        this.melahatDialogueStep = 0;
+        this.melahatOpeningDialogueSeen = false;
+        this.smoothedCold = 1;
+        this.lastThunderFlag = false;
+        this.breathCooldownSec = 0;
+        this.opening.startFresh();
+        this.inventory.reset(false);
+        this.transientHoldTimerSec = 0;
+        this.playerPos.set(OPENING_WAKE_POS.x, 0, OPENING_WAKE_POS.z);
+        this.playerYaw = Math.PI * 0.12;
+        this.cameraYaw = Math.PI * 0.08;
+        this.cameraPitch = DEFAULT_CAMERA_PITCH;
+        this.lanternOn = false;
+        this.lanternFocused = false;
+        this.lanternActiveFloat = 0;
+        this.lanternDrawProgress = 0;
+        this.autoMode.reset();
+        this.traceProximityActive = false;
+        this.memoryProximityActive = false;
+        this.explorer.root.position.copy(this.playerPos);
+        this.explorer.root.rotation.y = this.playerYaw;
+        this.explorer.lanternGroup.visible = false;
+        this.syncExplorerItemAttachments(false);
+        this.dormantLantern.root.visible = true;
+        this.stormCreakCooldownSec = 0;
+        this.stormBoatRig.root.visible = true;
+        this.phase = 'playing';
+        this.audio.setAtmosphereMix(1.0, 0.0, 1.0);
+      } else {
+        this.phase = this.lampLit ? 'completed' : this.generatorStarted ? 'powered' : 'playing';
+        if (this.lampLit) {
+          this.completionDismissed = true;
+        }
       }
       this.clock.getDelta();
       this.emitSnapshot(true);
     }
+  }
+
+  public skipOpeningIntro(): void {
+    this.audio.unlock();
+    if (this.opening.skipIntroBeat()) {
+      this.stormBoatRig.root.visible = false;
+      this.playerPos.set(OPENING_WAKE_POS.x, 0, OPENING_WAKE_POS.z);
+      this.explorer.root.position.copy(this.playerPos);
+      this.cameraYaw = Math.PI * 0.14;
+      this.cameraPitch = DEFAULT_CAMERA_PITCH;
+      this.emitSnapshot(true);
+    }
+  }
+
+  public pickUpOpeningLantern(): void {
+    this.audio.unlock();
+    if (!this.opening.isActive() || this.opening.isLanternFound()) return;
+    if (this.opening.pickUpLantern({ x: this.playerPos.x, z: this.playerPos.z })) {
+      this.dormantLantern.root.visible = false;
+      this.inventory.addItem('ani_feneri', 'cep');
+      this.inventoryNoticeTimerSec = 5.5;
+      // Place Anı Feneri directly into Cep (pocket/hip mount) — player draws it explicitly with the single button
+      this.lanternOn = false;
+      this.lanternFocused = false;
+      this.lanternActiveFloat = 0;
+      this.lanternDrawProgress = 0;
+      this.autoMode.reset();
+      this.occlusionCache.invalidate();
+      this.traceProximityActive = false;
+      this.memoryProximityActive = false;
+      this.latchedMemoryAnchorId = null;
+      this.explorer.lanternGroup.visible = true;
+      this.syncExplorerItemAttachments(true);
+      this.audio.playLanternWarmAwaken();
+      this.persistPuzzleState();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public finishOpeningChapter(): void {
+    this.audio.unlock();
+    if (this.opening.finishOpening()) {
+      this.melahatDialogueOpen = false;
+      this.melahatOpeningDialogueSeen = true;
+      this.inventory.addItem('ani_feneri', 'cep');
+      this.explorer.lanternGroup.visible = true;
+      this.syncExplorerItemAttachments(true);
+      this.dormantLantern.root.visible = false;
+      this.stormBoatRig.root.visible = false;
+      this.persistPuzzleState();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public toggleMelahatDoor(): void {
+    this.audio.unlock();
+    if (!isNearMelahatDoor(this.playerPos.x, this.playerPos.z, this.melahatFloor)) return;
+    this.melahatDoorOpen = !this.melahatDoorOpen;
+    this.audio.playDoorToggle(this.melahatDoorOpen);
+    this.emitSnapshot(true);
+  }
+
+  public toggleMelahatRest(): void {
+    this.audio.unlock();
+    if (this.melahatResting) {
+      this.melahatResting = false;
+      this.playerPos.x = MELAHAT_HOUSE_CENTER.x + MELAHAT_DIVAN_STAND_LOCAL.x;
+      this.playerPos.z = MELAHAT_HOUSE_CENTER.z + MELAHAT_DIVAN_STAND_LOCAL.z;
+      this.emitSnapshot(true);
+      return;
+    }
+    if (!isNearMelahatDivan(this.playerPos.x, this.playerPos.z, this.melahatFloor)) return;
+    this.melahatDialogueOpen = false;
+    this.melahatResting = true;
+    this.playerYaw = -Math.PI * 0.5;
+    this.emitSnapshot(true);
+  }
+
+  public openMelahatDialogue(): void {
+    this.audio.unlock();
+    if (!isNearMelahatFigure(this.playerPos.x, this.playerPos.z, this.melahatFloor)) return;
+    this.melahatResting = false;
+    const isOpeningStage8 =
+      this.opening.isActive() &&
+      this.opening.getStage() === 'safe_haven' &&
+      !this.melahatOpeningDialogueSeen;
+    this.melahatDialogueMode = isOpeningStage8 ? 'opening' : 'revisit';
+    this.melahatDialogueStep = 0;
+    this.melahatDialogueOpen = true;
+    this.audio.playHumanReactionSoft();
+    this.emitSnapshot(true);
+  }
+
+  public advanceMelahatDialogue(): void {
+    this.audio.unlock();
+    if (!this.melahatDialogueOpen) return;
+    const lines =
+      this.melahatDialogueMode === 'opening'
+        ? MELAHAT_OPENING_DIALOGUE_LINES
+        : MELAHAT_REVISIT_LINES;
+    if (this.melahatDialogueStep + 1 < lines.length) {
+      this.melahatDialogueStep += 1;
+      this.emitSnapshot(true);
+      return;
+    }
+    if (this.melahatDialogueMode === 'opening') {
+      this.finishOpeningChapter();
+      return;
+    }
+    this.melahatDialogueOpen = false;
+    this.emitSnapshot(true);
+  }
+
+  public closeMelahatDialogue(): void {
+    this.audio.unlock();
+    if (!this.melahatDialogueOpen) return;
+    this.melahatDialogueOpen = false;
+    if (this.melahatDialogueMode === 'opening') {
+      this.melahatOpeningDialogueSeen = true;
+    }
+    this.emitSnapshot(true);
   }
 
   private persistPuzzleState(): void {
@@ -938,6 +1235,8 @@ export class CoastalStreetEngine {
       discoveredTraceIds: this.memoryTrace.getDiscoveredIds(),
       inspectedTraceIds: this.notebook.getLoggedIds(),
       streetLit: this.lampLit,
+      openingCompleted: this.opening.isCompleted(),
+      inventory: this.inventory.serialize(),
     });
   }
 
@@ -965,6 +1264,32 @@ export class CoastalStreetEngine {
     }
 
     const state = this.puzzle.getState();
+    const pastOpening = Boolean(
+      saved.openingCompleted ||
+        saved.discoveredNodeIds.length > 0 ||
+        state.generatorStarted ||
+        saved.streetLit ||
+        state.streetLit,
+    );
+    this.inventory.hydrate(saved.inventory, pastOpening);
+    if (pastOpening || this.inventory.hasItem('ani_feneri')) {
+      this.opening.markCompleted();
+      this.explorer.lanternGroup.visible = true;
+      this.dormantLantern.root.visible = false;
+      this.stormBoatRig.root.visible = false;
+    }
+    this.lanternOn = false;
+    this.lanternFocused = false;
+    this.lanternActiveFloat = 0;
+    this.lanternDrawProgress = 0;
+    this.autoMode.reset();
+    this.occlusionCache.invalidate();
+    this.spatialMemory.stopActiveEcho();
+    this.traceProximityActive = false;
+    this.memoryProximityActive = false;
+    this.latchedMemoryAnchorId = null;
+    this.syncExplorerItemAttachments(this.inventory.hasItem('ani_feneri'));
+
     if (state.repairedPort === 'B') {
       this.generator.jumperWire.visible = true;
       this.generator.portBMat.emissiveIntensity = 1.6;
@@ -1047,18 +1372,26 @@ export class CoastalStreetEngine {
         const idx = BACKDROP_HOUSE_IDS.indexOf(frame.id);
         const house = idx >= 0 ? this.backdropHouses[idx] : undefined;
         if (!house) continue;
+        // Melahat's safe haven glows steadily from oil lamps & wood stove even during grid blackout
+        const effectiveLevel = frame.id === 'house_south' ? Math.max(frame.level, 0.78) : frame.level;
+        const effectiveIntensity = frame.id === 'house_south' ? Math.max(frame.intensity, 0.72) : frame.intensity;
+        const effectiveWinLevels =
+          frame.id === 'house_south'
+            ? house.windowMats.map((_, wi) => Math.max(frame.windowLevels[wi] ?? 0, wi % 2 === 0 ? 0.85 : 0.72))
+            : frame.windowLevels;
         applyToHouse(
           house.windowMats,
           house.silhouetteMovers,
-          frame.level,
-          frame.intensity,
-          frame.windowLevels,
+          effectiveLevel,
+          effectiveIntensity,
+          effectiveWinLevels,
         );
         if (house.groundPoolMat) {
-          house.groundPoolMat.opacity = frame.level * 0.36;
+          house.groundPoolMat.opacity =
+            frame.id === 'house_south' ? Math.max(0.24, effectiveLevel * 0.34) : effectiveLevel * 0.36;
         }
         if (house.ambientLight) {
-          house.ambientLight.intensity = frame.level * 16;
+          house.ambientLight.intensity = effectiveLevel * 16;
         }
       }
     }
@@ -1069,9 +1402,9 @@ export class CoastalStreetEngine {
     this.audio.stopGeneratorHum();
     this.clearActiveInputs();
 
-    this.playerPos.set(PLAYER_SPAWN.x, 0, PLAYER_SPAWN.z);
-    this.playerYaw = 0;
-    this.cameraYaw = 0;
+    this.playerPos.set(OPENING_WAKE_POS.x, 0, OPENING_WAKE_POS.z);
+    this.playerYaw = Math.PI * 0.12;
+    this.cameraYaw = Math.PI * 0.08;
     this.cameraPitch = DEFAULT_CAMERA_PITCH;
     this.completionDismissed = false;
     this.terminalPanelOpen = false;
@@ -1083,20 +1416,44 @@ export class CoastalStreetEngine {
     this.houseLighting.reset();
     this.memoryTrace.reset();
     this.notebook.reset();
+    this.inventory.reset(false);
+    this.transientHoldTimerSec = 0;
     this.spatialMemory.reset();
     this.spatialMemoryRig.reset();
     this.humanMemory.reset();
-    this.lanternLayerOverride = null;
+    this.observedShoreTraces.clear();
+    this.interiorPresence.clear();
+    this.melahatFloor = 0;
+    this.melahatDoorOpen = true;
+    this.melahatDoorOpenAmount = 1;
+    this.prevInMelahatHouse = false;
+    this.melahatResting = false;
+    this.melahatDialogueOpen = false;
+    this.melahatDialogueMode = 'opening';
+    this.melahatDialogueStep = 0;
+    this.melahatOpeningDialogueSeen = false;
+    this.smoothedCold = 1;
+    this.lastThunderFlag = false;
+    this.breathCooldownSec = 0;
+    this.opening.startFresh();
     this.activeInspectTarget = null;
     this.lastLoggedNotice = null;
     this.noticeTimerSec = 0;
+    this.inventoryNoticeTimerSec = 0;
     this.cableRoute.reset();
     this.lanternRevealRadius = LANTERN_REVEAL_RADIUS_NORMAL;
-    this.lanternActiveFloat = 1;
+    this.lanternActiveFloat = 0;
+    this.lanternDrawProgress = 0;
+    this.autoMode.reset();
+    this.occlusionCache.invalidate();
+    this.spatialMemory.stopActiveEcho();
+    this.traceProximityActive = false;
+    this.memoryProximityActive = false;
+    this.latchedMemoryAnchorId = null;
     clearPuzzleRecord();
     this.walkCycle = 0;
     this.footstepAccum = 0;
-    this.lanternOn = true;
+    this.lanternOn = false;
     this.lanternFocused = false;
     this.nearGenerator = false;
     this.canActivateGen = false;
@@ -1112,7 +1469,13 @@ export class CoastalStreetEngine {
     this.phase = 'playing';
 
     this.explorer.root.position.copy(this.playerPos);
-    this.explorer.root.rotation.y = 0;
+    this.explorer.root.rotation.y = this.playerYaw;
+    this.explorer.lanternGroup.visible = false;
+    this.syncExplorerItemAttachments(false);
+    this.dormantLantern.root.visible = true;
+    this.stormCreakCooldownSec = 0;
+    this.stormBoatRig.root.visible = true;
+    this.audio.setAtmosphereMix(1.0, 0.0, 1.0);
 
     this.generator.lever.rotation.x = -0.45;
     this.generator.pilotMat.emissiveIntensity = 0.35;
@@ -1179,12 +1542,19 @@ export class CoastalStreetEngine {
   }
 
   public setTouchMove(input: MoveInput): void {
+    if (this.inventory.isOpen()) {
+      this.touchMove.x = 0;
+      this.touchMove.y = 0;
+      return;
+    }
     this.touchMove.x = THREE.MathUtils.clamp(input.x, -1, 1);
     this.touchMove.y = THREE.MathUtils.clamp(input.y, -1, 1);
   }
 
   public addCameraDrag(deltaX: number, deltaY: number): void {
-    if (this.phase === 'title') return;
+    if (this.phase === 'title' || !this.opening.hasPlayerControl() || this.inventory.isOpen()) {
+      return;
+    }
     const next = applyCameraOrbitDelta(
       { yaw: this.cameraYaw, pitch: this.cameraPitch },
       deltaX,
@@ -1193,6 +1563,123 @@ export class CoastalStreetEngine {
     );
     this.cameraYaw = next.yaw;
     this.cameraPitch = next.pitch;
+  }
+
+  public setInventoryOpen(open: boolean): void {
+    if (this.inventory.setOpen(open)) {
+      if (open) {
+        this.clearActiveInputs();
+        this.lanternFocused = false;
+        this.inventory.releaseHeldItem(['focus']);
+      }
+      this.emitSnapshot(true);
+    }
+  }
+
+  public holdInventoryItem(itemId: InventoryItemId): void {
+    this.audio.unlock();
+    if (itemId === 'ani_feneri' && this.opening.isActive() && !this.opening.isLanternFound()) {
+      return;
+    }
+    const res = this.inventory.holdItem(itemId, 'manual');
+    const needsLanternResync =
+      (itemId === 'ani_feneri' && !this.lanternOn) ||
+      (itemId !== 'ani_feneri' && (this.lanternOn || this.lanternDrawProgress > 0));
+    if (res.changed || needsLanternResync) {
+      this.transientHoldTimerSec = 0;
+      if (itemId === 'ani_feneri') {
+        this.lanternOn = true;
+        this.lanternFocused = false;
+        this.autoMode.reset();
+        this.occlusionCache.invalidate();
+        this.latchedMemoryAnchorId = null;
+        this.audio.playLanternToggle(true);
+      } else {
+        // Switching away from Anı Feneri immediately stows it, stops echoes, and clears modes
+        const wasOn = this.lanternOn;
+        this.lanternOn = false;
+        this.lanternFocused = false;
+        this.lanternDrawProgress = 0;
+        this.activeInspectTarget = null;
+        this.autoMode.reset();
+        this.occlusionCache.invalidate();
+        this.spatialMemory.stopActiveEcho();
+        this.traceProximityActive = false;
+        this.memoryProximityActive = false;
+        this.latchedMemoryAnchorId = null;
+        if (wasOn) {
+          this.audio.playLanternToggle(false);
+        }
+      }
+      this.syncExplorerItemAttachments(!this.opening.isActive() || this.opening.isLanternFound());
+      this.persistPuzzleState();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public releaseHeldItem(): void {
+    this.audio.unlock();
+    const prev = this.inventory.getHeldItemId();
+    const res = this.inventory.releaseHeldItem();
+    if (res.changed) {
+      this.transientHoldTimerSec = 0;
+      if (prev === 'ani_feneri') {
+        this.lanternOn = false;
+        this.lanternFocused = false;
+        this.activeInspectTarget = null;
+        this.autoMode.reset();
+        this.occlusionCache.invalidate();
+        this.spatialMemory.stopActiveEcho();
+        this.traceProximityActive = false;
+        this.memoryProximityActive = false;
+        this.latchedMemoryAnchorId = null;
+        this.audio.playLanternToggle(false);
+      }
+      this.syncExplorerItemAttachments(!this.opening.isActive() || this.opening.isLanternFound());
+      this.persistPuzzleState();
+      this.emitSnapshot(true);
+    }
+  }
+
+  public moveInventoryItem(itemId: InventoryItemId, targetSection: InventorySection): void {
+    this.audio.unlock();
+    const res = this.inventory.moveItem(itemId, targetSection);
+    if (res.changed || res.notice) {
+      if (res.changed) {
+        this.persistPuzzleState();
+      }
+      this.emitSnapshot(true);
+    }
+  }
+
+  public clearInventoryNotice(): void {
+    this.inventoryNoticeTimerSec = 0;
+    if (this.inventory.clearNotice()) {
+      this.emitSnapshot(true);
+    }
+  }
+
+  private syncExplorerItemAttachments(lanternOwnedVisible: boolean): void {
+    const heldId = this.inventory.getHeldItemId();
+    // Never show Anı Feneri in rightHandItemMount while another item (e.g. Gözlem Defteri) occupies it
+    const showInHand =
+      heldId === 'ani_feneri' || (heldId === null && this.lanternDrawProgress > 0.08);
+    const targetParent = showInHand
+      ? this.explorer.rightHandItemMount
+      : this.explorer.pocketLanternMount;
+
+    if (this.explorer.lanternGroup.parent !== targetParent) {
+      targetParent.add(this.explorer.lanternGroup);
+      this.explorer.lanternGroup.position.set(0, 0, 0);
+      this.explorer.lanternGroup.rotation.set(0, 0, 0);
+    }
+
+    this.explorer.lanternGroup.visible = lanternOwnedVisible;
+    this.explorer.heldNotebookGroup.visible = heldId === 'gozlem_defteri';
+    if (this.explorer.leftHandNotebookGroup) {
+      // Avoid displaying two identical notebooks on the male explorer while holding Gözlem Defteri
+      this.explorer.leftHandNotebookGroup.visible = heldId !== 'gozlem_defteri';
+    }
   }
 
   public setCameraSensitivity(value: number): void {
@@ -1224,32 +1711,76 @@ export class CoastalStreetEngine {
     this.explorer = createExplorerCharacter(this.textures, this.characterGender);
     this.explorer.root.position.copy(this.playerPos);
     this.explorer.root.rotation.y = this.playerYaw;
+    const lanternVisible = !this.opening.isActive() || this.opening.isLanternFound();
+    const activeLantern =
+      this.lanternOn &&
+      this.inventory.getHeldItemId() === 'ani_feneri' &&
+      lanternVisible;
+    this.explorer.lanternGroup.scale.setScalar(0.68 + this.lanternDrawProgress * 0.32);
+    this.explorer.lanternLight.color.setHex(this.autoMode.getSnapshot(false).modeTintHex);
+    this.explorer.lanternLight.intensity = activeLantern ? (this.lanternFocused ? 26 : 16) : 0;
+    this.explorer.lanternLight.distance = activeLantern ? (this.lanternFocused ? 15.5 : 11.5) : 0.1;
+    this.explorer.lanternCoreMat.emissiveIntensity = activeLantern ? (this.lanternFocused ? 3.0 : 2.1) : 0.04;
+    this.explorer.lanternGroup.visible = lanternVisible;
+    this.occlusionCache.invalidate();
+    this.syncExplorerItemAttachments(lanternVisible);
     this.scene.add(this.explorer.root);
     this.emitSnapshot(true);
   }
 
   public setLanternOn(on: boolean): void {
     this.audio.unlock();
-    const prevOn = this.lanternOn;
+    if (this.opening.isActive() && !this.opening.isLanternFound()) return;
+    if (on && !this.inventory.hasItem('ani_feneri')) return;
+    const prevActive = this.lanternOn && this.inventory.getHeldItemId() === 'ani_feneri';
     const next = toggleLanternBasicState({ on: this.lanternOn, focused: this.lanternFocused }, on);
-    this.lanternOn = next.on;
-    this.lanternFocused = next.focused;
-    if (!next.on) {
+    if (next.on) {
+      this.transientHoldTimerSec = 0;
+      this.inventory.holdItem('ani_feneri', 'manual');
+      this.lanternOn = true;
+      this.lanternFocused = false;
+      this.autoMode.reset();
+      this.occlusionCache.invalidate();
+      this.latchedMemoryAnchorId = null;
+      this.syncExplorerItemAttachments(true);
+    } else {
+      this.transientHoldTimerSec = 0;
+      this.lanternOn = false;
+      this.lanternFocused = false;
       this.activeInspectTarget = null;
+      this.autoMode.reset();
+      this.occlusionCache.invalidate();
+      this.spatialMemory.stopActiveEcho();
+      this.traceProximityActive = false;
+      this.memoryProximityActive = false;
+      this.latchedMemoryAnchorId = null;
+      if (this.inventory.getHeldItemId() === 'ani_feneri') {
+        this.inventory.releaseHeldItem();
+      }
+      this.syncExplorerItemAttachments(!this.opening.isActive() || this.opening.isLanternFound());
     }
-    if (prevOn !== next.on) {
+    if (prevActive !== next.on) {
       this.audio.playLanternToggle(next.on);
+      this.persistPuzzleState();
     }
     this.emitSnapshot(true);
   }
 
   public toggleLantern(): void {
-    this.setLanternOn(!this.lanternOn);
+    const currentlyActive = this.lanternOn && this.inventory.getHeldItemId() === 'ani_feneri';
+    this.setLanternOn(!currentlyActive);
   }
 
   public inspectActiveTrace(): void {
     this.audio.unlock();
-    if (this.phase !== 'playing' || !this.lanternOn || !this.activeInspectTarget) return;
+    if (
+      this.phase !== 'playing' ||
+      !this.lanternOn ||
+      this.inventory.getHeldItemId() !== 'ani_feneri' ||
+      !this.activeInspectTarget
+    ) {
+      return;
+    }
     const { added, entry } = this.notebook.recordInspection(this.activeInspectTarget.traceId);
     if (!entry) return;
 
@@ -1267,6 +1798,12 @@ export class CoastalStreetEngine {
       this.audio.playTraceRevealSoft();
       this.persistPuzzleState();
     }
+    // Briefly raise Anı Feneri into the hand during inspection, then return it to Cep
+    if (this.inventory.hasItem('ani_feneri') && this.inventory.getHeldItemId() !== 'ani_feneri') {
+      this.inventory.holdItem('ani_feneri', 'inspect');
+      this.transientHoldTimerSec = 1.6;
+      this.syncExplorerItemAttachments(true);
+    }
     this.emitSnapshot(true);
   }
 
@@ -1279,16 +1816,33 @@ export class CoastalStreetEngine {
 
   public triggerSpatialEcho(): void {
     this.audio.unlock();
-    if (this.phase !== 'playing' || !this.lanternOn) return;
+    if (
+      this.phase !== 'playing' ||
+      !this.lanternOn ||
+      this.inventory.getHeldItemId() !== 'ani_feneri' ||
+      this.opening.isActive()
+    ) {
+      return;
+    }
     const snap = this.spatialMemory.toSnapshot();
     if (!snap.nearbyAnchorId) return;
     const anchor = getSpatialMemoryAnchor(snap.nearbyAnchorId);
     if (!anchor) return;
+    const playerFloorY = this.getPlayerFloorY();
+    const losClear = this.occlusionCache.checkTarget(
+      `anchor:${anchor.id}`,
+      this.playerPos.x,
+      this.playerPos.z,
+      playerFloorY,
+      anchor.x,
+      anchor.z,
+      0,
+    );
     const dist = Math.hypot(
       this.explorer.lanternWorldPos.x - anchor.x,
       this.explorer.lanternWorldPos.z - anchor.z,
     );
-    const res = this.spatialMemory.triggerEcho(anchor.id, dist, this.lanternActiveFloat);
+    const res = this.spatialMemory.triggerEcho(anchor.id, dist, this.lanternActiveFloat, losClear);
     if (res.started) {
       this.audio.playSpatialEcho();
       this.emitSnapshot(true);
@@ -1320,40 +1874,26 @@ export class CoastalStreetEngine {
     }
   }
 
-  public cycleLanternContext(direction: 1 | -1): void {
-    this.audio.unlock();
-    if (this.phase !== 'playing') return;
-    const ctx = this.computeCurrentLanternContext();
-    if (!ctx.canCycle) return;
-    const next = cycleContextualLayer(ctx.availableLayers, ctx.activeLayer, direction);
-    if (next && next !== ctx.activeLayer) {
-      this.lanternLayerOverride = next;
-      this.audio.playLanternToggle(true);
-      this.emitSnapshot(true);
-    }
+  public cycleLanternContext(_direction: 1 | -1): void {
+    // Manual mode cycling intentionally disabled: Anı Feneri selects its 3 modes automatically.
   }
 
-  private computeCurrentLanternContext() {
-    const nearNode = this.nearNodeId
-      ? this.routeNodes.find((n) => n.id === this.nearNodeId) ?? null
-      : null;
-    const spatialSnap = this.spatialMemory.toSnapshot();
-    const humanSnap = this.humanMemory.toSnapshot();
-    const hasElectrical = this.nearGenerator || nearNode !== null;
-    return resolveContextualLayer(
-      {
-        lanternOn: this.lanternOn,
-        hasPhysical: this.activeInspectTarget !== null,
-        hasSpatial: spatialSnap.nearbyAnchorId !== null,
-        hasHuman: humanSnap.nearbyResidentId !== null || humanSnap.dialogueOpen,
-        hasElectrical,
-      },
-      this.lanternLayerOverride,
-    );
+  private getPlayerFloorY(): number {
+    const melahatInside = this.interiorPresence.get(MELAHAT_HOUSE_ID) ?? false;
+    return melahatInside && this.melahatFloor === 1 ? MELAHAT_SECOND_FLOOR_Y : 0;
   }
 
   public setLanternFocus(focused: boolean): void {
     this.audio.unlock();
+    if (this.opening.isActive() && !this.opening.isLanternFound()) return;
+    if (this.inventory.isOpen()) return;
+    if (!this.lanternOn || this.inventory.getHeldItemId() !== 'ani_feneri') {
+      if (this.lanternFocused) {
+        this.lanternFocused = false;
+        this.emitSnapshot(false);
+      }
+      return;
+    }
     const next = setLanternBasicFocus({ on: this.lanternOn, focused: this.lanternFocused }, focused);
     this.lanternOn = next.on;
     this.lanternFocused = next.focused;
@@ -1641,6 +2181,9 @@ export class CoastalStreetEngine {
   }
 
   private computeHintText(): string {
+    if (this.opening.isActive()) {
+      return '';
+    }
     const puzzleState = this.puzzle.getState();
     if (this.phase === 'title') {
       return 'Sahil sokağını, kilitli evin çevresini ve iskeleyi keşfedin; jeneratörü çalıştırın.';
@@ -1659,8 +2202,8 @@ export class CoastalStreetEngine {
     if (this.nearGenerator && puzzleState.lastFeedback) {
       return puzzleState.lastFeedback;
     }
-    if (!this.lanternOn) {
-      return 'Fener kapalı. Eski kablo izini görmek için feneri açın.';
+    if (!this.lanternOn || this.inventory.getHeldItemId() !== 'ani_feneri') {
+      return 'Anı Feneri cebinizde. Feneri çıkar düğmesiyle elinize alabilirsiniz.';
     }
     const zone = getZoneAt(this.playerPos.x, this.playerPos.z, WALKABLE_ZONES);
     if (this.nearBarrier) {
@@ -1723,8 +2266,15 @@ export class CoastalStreetEngine {
     );
     const spatialMemorySnapshot = this.spatialMemory.toSnapshot();
     const humanMemorySnapshot = this.humanMemory.toSnapshot();
+    const openingSnap = this.opening.toSnapshot();
+    const inventorySnapshot = this.inventory.toSnapshot();
+    const activeLanternForUi =
+      this.lanternOn &&
+      this.inventory.getHeldItemId() === 'ani_feneri' &&
+      (!openingSnap.active || openingSnap.lanternFound);
+    const autoLanternMode = this.autoMode.getSnapshot(false);
     const electricalReading = evaluateElectricalLanternReading({
-      lanternOn: this.lanternOn,
+      lanternOn: activeLanternForUi,
       nearNodeId: this.nearNodeId,
       nearNodeLabel: nearNode ? nearNode.label : null,
       nearNodeAlreadySolved,
@@ -1735,17 +2285,14 @@ export class CoastalStreetEngine {
     });
     const lanternContext = resolveContextualLayer(
       {
-        lanternOn: this.lanternOn,
+        lanternOn: activeLanternForUi,
         hasPhysical: this.activeInspectTarget !== null,
         hasSpatial: spatialMemorySnapshot.nearbyAnchorId !== null,
         hasHuman: humanMemorySnapshot.nearbyResidentId !== null || humanMemorySnapshot.dialogueOpen,
         hasElectrical: this.nearGenerator || nearNode !== null,
       },
-      this.lanternLayerOverride,
+      null,
     );
-    if (!lanternContext.manualOverrideActive && this.lanternLayerOverride !== null) {
-      this.lanternLayerOverride = null;
-    }
 
     const key = [
       this.phase,
@@ -1801,11 +2348,44 @@ export class CoastalStreetEngine {
       electricalReading.statusCode,
       lanternContext.activeLayer ?? '',
       lanternContext.availableLayers.join(','),
+      autoLanternMode.mode,
+      openingSnap.active ? 1 : 0,
+      openingSnap.completed ? 1 : 0,
+      openingSnap.stage,
+      openingSnap.lanternFound ? 1 : 0,
+      openingSnap.canPickUpLantern ? 1 : 0,
+      openingSnap.playerHasControl ? 1 : 0,
+      openingSnap.shoreTracesObserved,
+      openingSnap.melahatPresent ? 1 : 0,
+      openingSnap.canSkipIntroBeat ? 1 : 0,
+      Math.round(openingSnap.screenVeilOpacity * 20),
+      Math.round(openingSnap.lightningFlash * 10),
+      Math.round(openingSnap.memoryHazeIntensity * 15),
+      this.melahatFloor,
+      this.melahatDoorOpen ? 1 : 0,
+      this.melahatResting ? 1 : 0,
+      this.melahatDialogueOpen ? 1 : 0,
+      this.melahatDialogueMode,
+      this.melahatDialogueStep,
+      isNearMelahatDoor(this.playerPos.x, this.playerPos.z, this.melahatFloor) ? 1 : 0,
+      isNearMelahatDivan(this.playerPos.x, this.playerPos.z, this.melahatFloor) ? 1 : 0,
+      isNearMelahatFigure(this.playerPos.x, this.playerPos.z, this.melahatFloor) ? 1 : 0,
+      inventorySnapshot.open ? 1 : 0,
+      inventorySnapshot.heldItemId ?? '',
+      inventorySnapshot.pocketItems.map((i) => i.id).join(','),
+      inventorySnapshot.bagItems.map((i) => i.id).join(','),
+      inventorySnapshot.lastNotice ?? '',
       hintText,
     ].join('|');
 
     if (!force && key === this.lastSnapshotKey) return;
     this.lastSnapshotKey = key;
+
+    const melahatLines =
+      this.melahatDialogueMode === 'opening'
+        ? MELAHAT_OPENING_DIALOGUE_LINES
+        : MELAHAT_REVISIT_LINES;
+    const melahatInsideNow = this.interiorPresence.get(MELAHAT_HOUSE_ID) ?? false;
 
     this.callbacks.onSnapshot({
       phase: this.phase,
@@ -1828,8 +2408,8 @@ export class CoastalStreetEngine {
       nearGenerator: this.nearGenerator,
       canActivateGenerator: this.canActivateGen,
       nearBarrier: this.nearBarrier,
-      lanternOn: this.lanternOn,
-      lanternFocused: this.lanternFocused,
+      lanternOn: activeLanternForUi,
+      lanternFocused: activeLanternForUi && this.lanternFocused,
       generatorStarted: this.generatorStarted,
       lampLit: this.lampLit,
       powerProgress: this.powerProgress,
@@ -1845,20 +2425,98 @@ export class CoastalStreetEngine {
       humanMemory: humanMemorySnapshot,
       electricalReading,
       lanternContext,
+      autoLanternMode,
+      opening: openingSnap,
+      melahatHaven: {
+        inside: melahatInsideNow,
+        floor: this.melahatFloor,
+        doorOpen: this.melahatDoorOpen,
+        nearDoor: isNearMelahatDoor(this.playerPos.x, this.playerPos.z, this.melahatFloor),
+        resting: this.melahatResting,
+        nearDivan: isNearMelahatDivan(this.playerPos.x, this.playerPos.z, this.melahatFloor),
+        nearMelahat: isNearMelahatFigure(this.playerPos.x, this.playerPos.z, this.melahatFloor),
+        dialogueOpen: this.melahatDialogueOpen,
+        dialogueMode: this.melahatDialogueMode,
+        dialogueLine: this.melahatDialogueOpen
+          ? (melahatLines[this.melahatDialogueStep] ?? null)
+          : null,
+        dialogueStep: this.melahatDialogueStep,
+        dialogueTotal: melahatLines.length,
+      },
+      inventory: inventorySnapshot,
     });
   }
 
   private updateSimulation(dt: number, elapsed: number): void {
     this.seaUniforms.uTime.value = elapsed;
 
+    const melahatHouseSpec = getEnterableHouseSpec(MELAHAT_HOUSE_ID);
+    const inMelahatHouse = melahatHouseSpec
+      ? evaluateInteriorHysteresis(
+          this.playerPos.x,
+          this.playerPos.z,
+          melahatHouseSpec.interiorBounds,
+          this.interiorPresence.get(MELAHAT_HOUSE_ID) ?? false,
+        )
+      : false;
+    const nearMelahatPorch =
+      Math.hypot(
+        this.playerPos.x - MELAHAT_PORCH_LIGHT_POS.x,
+        this.playerPos.z - MELAHAT_PORCH_LIGHT_POS.z,
+      ) <= 4.2;
+
+    const openingActiveBefore = this.opening.isActive();
+    const openingStageBefore = this.opening.getStage();
+    const isStormBeat = openingActiveBefore && openingStageBefore === 'storm';
+    const isAwakeningBeat = openingActiveBefore && openingStageBefore === 'awakening';
+    const playerHasControl = this.opening.hasPlayerControl();
+    const openingSnapPre = this.opening.toSnapshot();
+
     // Multi-harmonic coastal wind gust driving tree branches, mist banks, and ground leaves
+    const stormWindBoost = isStormBeat ? 2.4 : isAwakeningBeat ? 1.55 : openingActiveBefore ? 1.25 : 1.0;
     const windGust =
-      0.75 + 0.35 * Math.sin(elapsed * 0.55) + 0.18 * Math.sin(elapsed * 1.45);
+      (0.75 + 0.35 * Math.sin(elapsed * 0.55) + 0.18 * Math.sin(elapsed * 1.45)) * stormWindBoost;
 
     // Gentle boat bobbing beside the pier
     for (const boat of this.floatingBoats) {
       boat.mesh.position.y = boat.baseY + Math.sin(elapsed * 1.15 + boat.phase) * 0.08;
       boat.mesh.rotation.z = Math.sin(elapsed * 0.85 + boat.phase) * 0.035;
+    }
+
+    // Dynamic sea wave swell intensity & tidewash foam along the coastal seawall
+    const targetWaveScale = getStormWaveScale(isStormBeat, isAwakeningBeat);
+    this.seaUniforms.uWaveAmp.value = THREE.MathUtils.damp(
+      this.seaUniforms.uWaveAmp.value,
+      targetWaveScale,
+      1.8,
+      dt,
+    );
+    const foamOpacity = getStormFoamOpacity(isStormBeat, openingSnapPre.lightningFlash);
+    this.openingEnv.shoreFoamMat.opacity = foamOpacity * 0.62;
+    this.openingEnv.shoreFoamMesh.position.x = 7.4 + Math.sin(elapsed * 1.15) * 0.45;
+
+    // Opening Stage 1 — Storm boat taking on water with controlled stern-down sinking motion
+    this.stormBoatRig.root.visible = isStormBeat;
+    if (isStormBeat) {
+      const sp = Math.min(1, this.opening.getStageElapsed() / OPENING_STORM_DURATION_SEC);
+      const pose = evaluateStormBoatPose(sp, elapsed);
+      this.stormBoatRig.root.position.set(pose.x, pose.y, pose.z);
+      this.stormBoatRig.root.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
+      this.stormBoatRig.waterPlane.position.y = 0.2 + pose.waterFill * 0.44;
+      this.stormBoatRig.foamMat.opacity = foamOpacity;
+      this.stormBoatRig.foamRing.position.y = 0.12 + pose.sinkProgress * 0.28;
+
+      if (this.phase !== 'title') {
+        this.stormCreakCooldownSec -= dt;
+        if (this.stormCreakCooldownSec <= 0) {
+          if (Math.random() < 0.65) {
+            this.audio.playStormCreakSoft();
+          } else {
+            this.audio.playMetalRiggingClink();
+          }
+          this.stormCreakCooldownSec = 1.9 + Math.random() * 1.6;
+        }
+      }
     }
 
     // Sway coastal tree branches with the wind
@@ -1915,11 +2573,14 @@ export class CoastalStreetEngine {
     this.fallenLeaves.mesh.instanceMatrix.needsUpdate = true;
 
     const posAttr = this.rainMotes.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const rainFallSpeed = isStormBeat ? 7.2 : openingActiveBefore ? 2.4 : 0;
     for (let i = 0; i < posAttr.count; i++) {
-      let y = posAttr.getY(i) + Math.sin(elapsed * 0.4 + i) * 0.003;
-      let x = posAttr.getX(i) - dt * (0.45 * windGust);
+      let y =
+        posAttr.getY(i) +
+        (rainFallSpeed > 0 ? -rainFallSpeed * dt : Math.sin(elapsed * 0.4 + i) * 0.003);
+      let x = posAttr.getX(i) - dt * (0.45 * windGust + (isStormBeat ? 2.6 : 0));
       if (x < -36) x = 44;
-      if (y < 0.3) y = 4.8;
+      if (y < 0.3) y = 4.8 + (i % 5) * 0.25;
       posAttr.setXY(i, x, y);
     }
     posAttr.needsUpdate = true;
@@ -1929,7 +2590,7 @@ export class CoastalStreetEngine {
     this.lighthouse.interiorLight.intensity = 2.8 + Math.sin(elapsed * 2.1) * 0.25;
 
     // Optional Q/R keyboard camera rotation fallback alongside right-side touch drag
-    if (this.phase !== 'title') {
+    if (this.phase !== 'title' && playerHasControl) {
       if (this.keysPressed.has('KeyQ')) {
         this.addCameraDrag(-160 * dt, 0);
       }
@@ -1939,92 +2600,329 @@ export class CoastalStreetEngine {
     }
 
     let moveMag = 0;
-    if (this.phase === 'playing' || this.phase === 'powered' || this.phase === 'completed') {
+    let playerMovedDist = 0;
+    if (
+      (this.phase === 'playing' || this.phase === 'powered' || this.phase === 'completed') &&
+      playerHasControl &&
+      !this.inventory.isOpen()
+    ) {
       const input = this.resolveMovementInput();
       moveMag = Math.hypot(input.x, input.y);
 
-      const step = movementStepRelativeToCamera(
-        input,
-        this.cameraYaw,
-        MOVE_SPEED,
-        dt,
-        MAX_STEP_PER_FRAME,
-      );
-      if (step.dx !== 0 || step.dz !== 0) {
-        const nextPos = stepInWorld(
-          { x: this.playerPos.x, z: this.playerPos.z },
-          { x: this.playerPos.x + step.dx, z: this.playerPos.z + step.dz },
+      if (this.melahatResting) {
+        // Any intentional movement stands the character calmly back up from the divan
+        if (moveMag > 0.18) {
+          this.melahatResting = false;
+          this.playerPos.x = MELAHAT_HOUSE_CENTER.x + MELAHAT_DIVAN_STAND_LOCAL.x;
+          this.playerPos.z = MELAHAT_HOUSE_CENTER.z + MELAHAT_DIVAN_STAND_LOCAL.z;
+        } else {
+          moveMag = 0;
+        }
+      }
+
+      if (!this.melahatResting) {
+        const step = movementStepRelativeToCamera(
+          input,
+          this.cameraYaw,
+          MOVE_SPEED * openingSnapPre.movementSpeedFactor,
+          dt,
           MAX_STEP_PER_FRAME,
-          WORLD_COLLIDERS,
-          WALKABLE_ZONES,
-          PLAYER_RADIUS,
         );
-        this.playerPos.x = nextPos.x;
-        this.playerPos.z = nextPos.z;
+        if (step.dx !== 0 || step.dz !== 0) {
+          const prevX = this.playerPos.x;
+          const prevZ = this.playerPos.z;
+          const activeColliders = getActiveCollidersForMelahatFloor(
+            WORLD_COLLIDERS,
+            this.melahatFloor,
+            isOnMelahatStairs(prevX, prevZ),
+          );
+          const nextPos = stepInWorld(
+            { x: prevX, z: prevZ },
+            { x: prevX + step.dx, z: prevZ + step.dz },
+            MAX_STEP_PER_FRAME,
+            activeColliders as typeof WORLD_COLLIDERS,
+            WALKABLE_ZONES,
+            PLAYER_RADIUS,
+          );
+          this.playerPos.x = nextPos.x;
+          this.playerPos.z = nextPos.z;
+          this.melahatFloor = evaluateMelahatFloor(
+            this.playerPos.x,
+            this.playerPos.z,
+            this.melahatFloor,
+          );
+          playerMovedDist = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ);
 
-        // Character faces movement direction only (rotating camera never spins standing character)
-        const targetYaw = Math.atan2(-step.dx, -step.dz);
-        let diff = targetYaw - this.playerYaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        this.playerYaw += diff * (1 - Math.exp(-10 * dt));
+          // Character faces movement direction only (rotating camera never spins standing character)
+          const targetYaw = Math.atan2(-step.dx, -step.dz);
+          let diff = targetYaw - this.playerYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          this.playerYaw += diff * (1 - Math.exp(-10 * dt));
 
-        this.walkCycle += dt * (7.8 * Math.min(1, moveMag));
-        this.footstepAccum += dt * moveMag;
-        if (this.footstepAccum >= 0.46) {
-          this.footstepAccum = 0;
-          this.audio.playFootstep();
+          this.walkCycle += dt * (7.8 * Math.min(1, moveMag) * openingSnapPre.movementSpeedFactor);
+          this.footstepAccum += dt * moveMag * openingSnapPre.movementSpeedFactor;
+          if (this.footstepAccum >= 0.46) {
+            this.footstepAccum = 0;
+            if (inMelahatHouse) {
+              this.audio.playWoodFootstep();
+            } else {
+              this.audio.playFootstep();
+            }
+          }
         }
       }
     }
 
-    this.explorer.root.position.copy(this.playerPos);
+    // Soft automatic door close on entering Melahat's house so wind/rain muffle audibly behind the player
+    if (this.phase !== 'title' && inMelahatHouse && !this.prevInMelahatHouse && this.melahatDoorOpen) {
+      this.melahatDoorOpen = false;
+      this.audio.playDoorToggle(false);
+    }
+    this.prevInMelahatHouse = inMelahatHouse;
+    this.melahatDoorOpenAmount = THREE.MathUtils.damp(
+      this.melahatDoorOpenAmount,
+      this.melahatDoorOpen ? 1 : 0,
+      6.2,
+      dt,
+    );
+    if (this.melahatHouseRig) {
+      this.melahatHouseRig.doorHingePivot.rotation.y = getMelahatDoorRotationY(
+        this.melahatDoorOpenAmount,
+      );
+    }
+
+    // Update opening chapter controller & door-coupled atmosphere audio mix
+    if (this.phase !== 'title') {
+      this.opening.update({
+        dt,
+        playerPos: { x: this.playerPos.x, z: this.playerPos.z },
+        playerMovedDist,
+        insideMelahatHouse: inMelahatHouse,
+        nearMelahatPorch,
+        observedShoreTraceIds: this.observedShoreTraces,
+      });
+    }
+    const openingSnap = this.opening.toSnapshot();
+    const openingActive = openingSnap.active;
+
+    // Auto-open Melahat's calm multi-line welcome once when arriving at safe haven during opening stage 8
+    if (
+      openingActive &&
+      openingSnap.stage === 'safe_haven' &&
+      inMelahatHouse &&
+      !this.melahatOpeningDialogueSeen &&
+      !this.melahatDialogueOpen
+    ) {
+      this.melahatDialogueMode = 'opening';
+      this.melahatDialogueStep = 0;
+      this.melahatDialogueOpen = true;
+    }
+
+    // Smooth visual/breath cold recovery so finishing opening never snaps shiver or breathing abruptly
+    const targetColdVisual = openingActive ? openingSnap.coldIntensity : 0;
+    this.smoothedCold = THREE.MathUtils.damp(this.smoothedCold, targetColdVisual, 2.2, dt);
+
+    if (this.phase !== 'title') {
+      const mixed = computeCoastalPathAudio(
+        this.playerPos.x,
+        this.playerPos.z,
+        inMelahatHouse,
+        nearMelahatPorch,
+        this.melahatDoorOpenAmount,
+        openingSnap.stormAudioLevel,
+        openingSnap.hearthAudioLevel,
+      );
+      this.audio.setAtmosphereMix(mixed.stormLevel, mixed.hearthLevel, mixed.seaLevel);
+      if (openingSnap.lightningFlash > 0.65 && !this.lastThunderFlag) {
+        this.lastThunderFlag = true;
+        this.audio.playStormThunderSoft();
+      } else if (openingSnap.lightningFlash < 0.25) {
+        this.lastThunderFlag = false;
+      }
+
+      if (openingSnap.playerHasControl && this.smoothedCold > 0.14) {
+        this.breathCooldownSec -= dt;
+        if (this.breathCooldownSec <= 0) {
+          this.audio.playBreathSoft(Math.min(1, 0.25 + this.smoothedCold * 0.85));
+          this.breathCooldownSec = 3.5 + (1 - Math.min(1, this.smoothedCold)) * 2.8;
+        }
+      } else {
+        this.breathCooldownSec = 1.6;
+      }
+    }
+
+    // Animate dormant shore brass lantern (Stage 5 pickup)
+    // Quietly unlit from afar; only warms with a gentle, restrained glint as the player approaches
+    const showDormant = openingActive && !openingSnap.lanternFound;
+    this.dormantLantern.root.visible = showDormant;
+    if (showDormant) {
+      const distToLantern = Math.hypot(
+        this.playerPos.x - OPENING_LANTERN_POS.x,
+        this.playerPos.z - OPENING_LANTERN_POS.z,
+      );
+      const approach = THREE.MathUtils.clamp((5.0 - distToLantern) / 2.8, 0, 1);
+      const smoothApproach = approach * approach * (3 - 2 * approach);
+      const inReach = distToLantern <= 2.65 ? 1 : 0;
+      const slowBreath = 0.5 + 0.5 * Math.sin(elapsed * 1.35);
+      this.dormantLantern.coreMat.emissiveIntensity =
+        0.08 + smoothApproach * (0.24 + slowBreath * 0.08) + inReach * 0.06;
+      this.dormantLantern.haloMat.opacity =
+        smoothApproach * (0.14 + slowBreath * 0.05);
+      this.dormantLantern.light.intensity =
+        0.72 + smoothApproach * (1.28 + slowBreath * 0.16) + inReach * 0.2;
+    }
+
+    // Animate Melahat's safe haven (soba ember flicker, oil lamps, porch gas lantern, gentle breathing)
+    const stoveFlicker = 0.92 + Math.sin(elapsed * 5.7) * 0.08 + Math.cos(elapsed * 10.3) * 0.05;
+    this.melahatHaven.stoveEmberMat.emissiveIntensity = 2.0 * stoveFlicker;
+    this.melahatHaven.stoveLight.intensity = (inMelahatHouse ? 10.5 : 6.8) * stoveFlicker;
+    if (this.melahatHouseRig) {
+      const lampFlicker = 0.94 + Math.sin(elapsed * 7.2) * 0.05 + Math.cos(elapsed * 12.1) * 0.03;
+      this.melahatHouseRig.groundOilLampLight.intensity = (inMelahatHouse && this.melahatFloor === 0 ? 5.8 : 2.8) * lampFlicker;
+      this.melahatHouseRig.upperOilLampLight.intensity = (inMelahatHouse && this.melahatFloor === 1 ? 6.2 : 3.2) * lampFlicker;
+      for (const fm of this.melahatHouseRig.oilFlameMats) {
+        fm.emissiveIntensity = 2.1 * lampFlicker;
+      }
+    }
+    const beaconScale = openingActive ? openingSnap.beaconGlowLevel : 0.65;
+    this.melahatHaven.porchBulbMat.emissiveIntensity = 0.8 + beaconScale * 2.1;
+    this.melahatHaven.porchLight.intensity = 4.5 + beaconScale * 18.0;
+    this.melahatHaven.porchPoolMat.opacity = 0.16 + beaconScale * 0.42;
+    this.melahatHaven.melahatBody.position.y = Math.sin(elapsed * 1.65) * 0.012;
+
+    // Smooth player Y elevation across porch wet stone steps, Melahat's staircase, and both stories
+    const targetPlayerY = getMelahatElevationAt(
+      this.playerPos.x,
+      this.playerPos.z,
+      this.melahatFloor,
+    );
+    this.playerPos.y = THREE.MathUtils.damp(this.playerPos.y, targetPlayerY, 16, dt);
+
+    if (this.melahatResting) {
+      this.explorer.root.position.set(
+        MELAHAT_HOUSE_CENTER.x + MELAHAT_DIVAN_SIT_LOCAL.x,
+        this.playerPos.y,
+        MELAHAT_HOUSE_CENTER.z + MELAHAT_DIVAN_SIT_LOCAL.z,
+      );
+    } else {
+      this.explorer.root.position.copy(this.playerPos);
+    }
     this.explorer.root.rotation.y = this.playerYaw;
+    const lanternOwnedVisible = !openingActive || openingSnap.lanternFound;
 
-    // Distinct posture & gait animations tailored to female and male explorer rigs
-    const isFemale = this.explorer.gender === 'female';
-    const isMoving = moveMag > 0.04;
-    const strideAmp = isFemale ? 0.42 : 0.5;
-    const swing = isMoving ? Math.sin(this.walkCycle) * strideAmp : 0;
+    // Return transiently raised Anı Feneri (from trace inspection or echo) back to Cep smoothly
+    if (this.transientHoldTimerSec > 0) {
+      this.transientHoldTimerSec -= dt;
+      if (this.transientHoldTimerSec <= 0) {
+        this.transientHoldTimerSec = 0;
+        this.inventory.releaseHeldItem(['inspect', 'echo']);
+      }
+    }
+    const lanternInHandNow =
+      this.inventory.getHeldItemId() === 'ani_feneri' &&
+      (!openingActive || openingSnap.lanternFound);
+    const activeLanternNow = this.lanternOn && lanternInHandNow;
+    this.lanternDrawProgress = THREE.MathUtils.damp(
+      this.lanternDrawProgress,
+      activeLanternNow ? 1 : 0,
+      activeLanternNow ? 8.5 : 9.5,
+      dt,
+    );
+    this.syncExplorerItemAttachments(lanternOwnedVisible);
 
-    this.explorer.leftLeg.rotation.x = THREE.MathUtils.damp(this.explorer.leftLeg.rotation.x, swing, 10, dt);
-    this.explorer.rightLeg.rotation.x = THREE.MathUtils.damp(this.explorer.rightLeg.rotation.x, -swing, 10, dt);
-    this.explorer.leftArm.rotation.x = THREE.MathUtils.damp(
-      this.explorer.leftArm.rotation.x,
-      isFemale ? -swing * 0.52 : -swing * 0.36, // Male carries field notebook steadier
+    // Smooth scale transition between pocket (0.68) and raised hand (1.0)
+    const targetLanternScale = 0.68 + this.lanternDrawProgress * 0.32;
+    const nextLanternScale = THREE.MathUtils.damp(
+      this.explorer.lanternGroup.scale.x,
+      targetLanternScale,
       10,
       dt,
     );
-    this.explorer.rightArm.rotation.x = THREE.MathUtils.damp(
-      this.explorer.rightArm.rotation.x,
-      this.lanternFocused
-        ? isFemale
-          ? 0.4
-          : 0.3
-        : isFemale
-          ? 0.1 + Math.sin(elapsed * 2.0) * 0.04 + swing * 0.1
-          : Math.sin(elapsed * 1.9) * 0.045 + swing * 0.16,
-      8,
+    this.explorer.lanternGroup.scale.setScalar(nextLanternScale);
+
+    // Distinct posture & gait animations tailored to female and male explorer rigs + smooth cold easing
+    const isFemale = this.explorer.gender === 'female';
+    const isMoving = moveMag > 0.04;
+    const cold = this.smoothedCold;
+    const strideAmp = (isFemale ? 0.42 : 0.5) * (1 - cold * 0.18);
+    const swing = isMoving ? Math.sin(this.walkCycle) * strideAmp : 0;
+    const shiver = cold > 0.15 ? Math.sin(elapsed * 26) * 0.018 * cold : 0;
+
+    let awakeningLift = 0;
+    let awakeningTilt = 0;
+    if (openingActive && openingSnap.stage === 'awakening') {
+      const p = Math.min(1, this.opening.getStageElapsed() / OPENING_AWAKENING_DURATION_SEC);
+      const rise = Math.min(1, p / 0.78);
+      const easedRise = 1 - Math.pow(1 - rise, 2);
+      awakeningLift = -0.34 * (1 - easedRise);
+      awakeningTilt = 0.42 * (1 - easedRise);
+    }
+
+    const legTargetL = this.melahatResting ? -1.32 : swing;
+    const legTargetR = this.melahatResting ? -1.32 : -swing;
+    this.explorer.leftLeg.rotation.x = THREE.MathUtils.damp(this.explorer.leftLeg.rotation.x, legTargetL, 10, dt);
+    this.explorer.rightLeg.rotation.x = THREE.MathUtils.damp(this.explorer.rightLeg.rotation.x, legTargetR, 10, dt);
+    this.explorer.leftArm.rotation.x = THREE.MathUtils.damp(
+      this.explorer.leftArm.rotation.x,
+      this.melahatResting
+        ? 0.24
+        : (isFemale ? -swing * 0.52 : -swing * 0.36) + (cold > 0.25 ? 0.18 * cold : 0),
+      10,
       dt,
     );
-    const bounceTarget = isMoving
-      ? Math.abs(Math.sin(this.walkCycle)) * (isFemale ? 0.046 : 0.062)
-      : Math.sin(elapsed * 1.8) * 0.015;
+    const targetRightArmX = resolveRightArmRotationX({
+      heldItemId: this.inventory.getHeldItemId(),
+      lanternFocused: this.lanternFocused,
+      melahatResting: this.melahatResting,
+      isFemale,
+      swing,
+      elapsed,
+      cold,
+    });
+    this.explorer.rightArm.rotation.x = THREE.MathUtils.damp(
+      this.explorer.rightArm.rotation.x,
+      targetRightArmX,
+      9,
+      dt,
+    );
+    // Keep held lantern hanging straight downward under gravity regardless of arm forward pitch
+    this.explorer.rightHandItemMount.rotation.x = -this.explorer.rightArm.rotation.x;
+    const breathAmp = cold > 0.2 ? 0.015 + cold * 0.022 : 0.015;
+    const restingDrop = this.melahatResting ? -0.38 : 0;
+    const bounceTarget =
+      (isMoving
+        ? Math.abs(Math.sin(this.walkCycle)) * (isFemale ? 0.046 : 0.062)
+        : Math.sin(elapsed * (cold > 0.3 ? 2.8 : 1.55)) * breathAmp) +
+      awakeningLift +
+      restingDrop;
     this.explorer.bodyGroup.position.y = THREE.MathUtils.damp(
       this.explorer.bodyGroup.position.y,
       bounceTarget,
       12,
       dt,
     );
+    this.explorer.bodyGroup.rotation.x = THREE.MathUtils.damp(
+      this.explorer.bodyGroup.rotation.x,
+      awakeningTilt + cold * 0.11,
+      8,
+      dt,
+    );
     this.explorer.bodyGroup.rotation.z = THREE.MathUtils.damp(
       this.explorer.bodyGroup.rotation.z,
-      isMoving && isFemale ? Math.sin(this.walkCycle) * 0.028 : 0,
-      8,
+      (isMoving && isFemale ? Math.sin(this.walkCycle) * 0.028 : 0) + shiver,
+      12,
       dt,
     );
     this.explorer.bodyGroup.rotation.y = THREE.MathUtils.damp(
       this.explorer.bodyGroup.rotation.y,
       isMoving && !isFemale ? Math.sin(this.walkCycle) * 0.042 : 0,
+      8,
+      dt,
+    );
+    this.explorer.headGroup.rotation.x = THREE.MathUtils.damp(
+      this.explorer.headGroup.rotation.x,
+      cold * 0.18,
       8,
       dt,
     );
@@ -2052,10 +2950,42 @@ export class CoastalStreetEngine {
     this.lanternOn = lanternState.on;
     this.lanternFocused = lanternState.focused;
 
-    const activeLantern = this.lanternOn;
+    const lanternInHand =
+      this.inventory.getHeldItemId() === 'ani_feneri' &&
+      (!openingActive || openingSnap.lanternFound);
+    const activeLantern = this.lanternOn && lanternInHand;
+    const playerFloorY = this.getPlayerFloorY();
+    this.occlusionCache.prepareFrame(
+      this.playerPos.x,
+      this.playerPos.z,
+      playerFloorY,
+      activeLantern,
+      dt,
+    );
+
+    let activeRoomBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
+    for (const house of ENTERABLE_HOUSE_SPECS) {
+      if (this.interiorPresence.get(house.id)) {
+        activeRoomBounds = house.interiorBounds;
+        break;
+      }
+    }
+    if (!activeRoomBounds && this.interiorPresence.get('lighthouse')) {
+      activeRoomBounds = LIGHTHOUSE_INTERIOR_BOUNDS;
+    }
+
+    const baseLightDist = this.lanternFocused ? 15.5 : 11.5;
     const targetRadius = this.lanternFocused ? LANTERN_REVEAL_RADIUS_FOCUSED : LANTERN_REVEAL_RADIUS_NORMAL;
-    const targetLightInt = activeLantern ? (this.lanternFocused ? 29 : 18) : 0;
-    const targetLightDist = activeLantern ? (this.lanternFocused ? 20 : 14.5) : 0.1;
+    const targetLightInt = activeLantern ? (this.lanternFocused ? 26 : 16) : 0;
+    const targetLightDist = activeLantern
+      ? computeBoundedLanternLightDistance(
+          this.playerPos.x,
+          this.playerPos.z,
+          baseLightDist,
+          activeRoomBounds !== null,
+          activeRoomBounds,
+        )
+      : 0.1;
     const flicker = 1 + Math.sin(elapsed * 6.3) * 0.035 + Math.cos(elapsed * 11.1) * 0.02;
 
     this.explorer.lanternLight.intensity = THREE.MathUtils.damp(
@@ -2072,7 +3002,7 @@ export class CoastalStreetEngine {
     );
     this.explorer.lanternCoreMat.emissiveIntensity = THREE.MathUtils.damp(
       this.explorer.lanternCoreMat.emissiveIntensity,
-      activeLantern ? (this.lanternFocused ? 3.2 : 2.2) * flicker : 0.04,
+      activeLantern ? (this.lanternFocused ? 3.0 : 2.1) * flicker : 0.04,
       activeLantern ? 7 : 10,
       dt,
     );
@@ -2091,20 +3021,51 @@ export class CoastalStreetEngine {
       dt,
     );
 
-    // Physical memory trace decals strictly fade in/out with the Anı Feneri & CPU-cull when off/far
+    // Physical memory trace decals strictly fade in/out with the held Anı Feneri, occluded by solid walls & floors
     const repairedBoost = this.puzzle.getState().repairedPort === 'B' ? 1 : 0;
     const unlockedStage = this.routeNodes.filter((n) => n.discovered).length;
     const traceSummary = this.memoryTrace.update(
       this.explorer.lanternWorldPos,
       this.lanternRevealRadius,
-      this.lanternActiveFloat,
+      activeLantern ? this.lanternActiveFloat : 0,
       repairedBoost,
       unlockedStage,
+      (traceId, worldPos) =>
+        this.occlusionCache.checkTarget(
+          `trace:${traceId}`,
+          this.playerPos.x,
+          this.playerPos.z,
+          playerFloorY,
+          worldPos.x,
+          worldPos.z,
+          worldPos.y,
+        ),
     );
+    if (openingActive && activeLantern) {
+      for (const candidate of traceSummary.illuminatedCandidates) {
+        if (
+          candidate.distance <= 3.0 &&
+          (OPENING_TRACE_IDS as readonly string[]).includes(candidate.traceId)
+        ) {
+          this.observedShoreTraces.add(candidate.traceId);
+        }
+      }
+      for (const id of OPENING_TRACE_IDS) {
+        if (this.notebook.getLoggedIdSet().has(id)) {
+          this.observedShoreTraces.add(id);
+        }
+      }
+    }
     if (this.noticeTimerSec > 0) {
       this.noticeTimerSec = Math.max(0, this.noticeTimerSec - dt);
       if (this.noticeTimerSec === 0) {
         this.lastLoggedNotice = null;
+      }
+    }
+    if (this.inventoryNoticeTimerSec > 0) {
+      this.inventoryNoticeTimerSec = Math.max(0, this.inventoryNoticeTimerSec - dt);
+      if (this.inventoryNoticeTimerSec === 0) {
+        this.inventory.clearNotice();
       }
     }
     this.activeInspectTarget =
@@ -2131,11 +3092,28 @@ export class CoastalStreetEngine {
       }
     }
 
+    // During opening chapter (`openingActive`), spatial memory anchors stay intentionally muted
+    // so the player experiences the memory-gap → lantern → shore-traces → safe-haven arc cleanly.
+    const spatialActiveLevel =
+      this.phase === 'playing' && !openingActive && activeLantern ? this.lanternActiveFloat : 0;
+    if (spatialActiveLevel <= 0.04 && this.spatialMemory.isEchoActive()) {
+      this.spatialMemory.stopActiveEcho();
+    }
     const spatialFrame = this.spatialMemory.update(
       this.explorer.lanternWorldPos.x,
       this.explorer.lanternWorldPos.z,
-      this.phase === 'playing' ? this.lanternActiveFloat : 0,
+      spatialActiveLevel,
       dt,
+      (anchorId, anchor) =>
+        this.occlusionCache.checkTarget(
+          `anchor:${anchorId}`,
+          this.playerPos.x,
+          this.playerPos.z,
+          playerFloorY,
+          anchor.x,
+          anchor.z,
+          0,
+        ),
     );
     this.spatialMemoryRig.update(spatialFrame, elapsed);
 
@@ -2153,7 +3131,7 @@ export class CoastalStreetEngine {
       elapsed,
       lanternWorldPos: this.explorer.lanternWorldPos,
       revealRadius: this.lanternRevealRadius,
-      lanternActiveFloat: this.lanternActiveFloat,
+      lanternActiveFloat: activeLantern ? this.lanternActiveFloat : 0,
       activeLantern,
       stageUnlocked: [
         Boolean(this.routeNodes[0]?.discovered),
@@ -2174,6 +3152,104 @@ export class CoastalStreetEngine {
         this.audio.playTraceRevealSoft();
         this.persistPuzzleState();
       }
+    }
+
+    // Automatic 3-mode controller (memory > trace > normal; strictly 'off' when stowed in Cep)
+    let minTraceDist = Infinity;
+    if (activeLantern) {
+      for (const candidate of traceSummary.illuminatedCandidates) {
+        if (candidate.distance < minTraceDist) {
+          minTraceDist = candidate.distance;
+        }
+      }
+    }
+    this.traceProximityActive =
+      activeLantern &&
+      (evaluateDistanceWithHysteresis(
+        minTraceDist,
+        this.traceProximityActive,
+        TRACE_ENTER_RADIUS_M,
+        TRACE_EXIT_RADIUS_M,
+      ) ||
+        traceSummary.anyCableColorClueLit ||
+        cableSummary.nearUnlockedStubLit);
+
+    // Evaluate real spatial anchors directly with cached LOS so exit hysteresis (3.8m -> 4.6m) works accurately
+    let nextLatchedAnchor: string | null = null;
+    if (activeLantern && !openingActive) {
+      if (spatialFrame.activeAnchorId) {
+        nextLatchedAnchor = spatialFrame.activeAnchorId;
+      } else {
+        if (this.latchedMemoryAnchorId) {
+          const prevAnchor = getSpatialMemoryAnchor(this.latchedMemoryAnchorId);
+          if (prevAnchor) {
+            const dPrev = Math.hypot(
+              this.explorer.lanternWorldPos.x - prevAnchor.x,
+              this.explorer.lanternWorldPos.z - prevAnchor.z,
+            );
+            const clearPrev =
+              dPrev <= MEMORY_EXIT_RADIUS_M &&
+              this.occlusionCache.checkTarget(
+                `anchor:${prevAnchor.id}`,
+                this.playerPos.x,
+                this.playerPos.z,
+                playerFloorY,
+                prevAnchor.x,
+                prevAnchor.z,
+                0,
+              );
+            if (clearPrev) {
+              nextLatchedAnchor = prevAnchor.id;
+            }
+          }
+        }
+        if (!nextLatchedAnchor) {
+          let bestDist = Infinity;
+          for (const anchor of SPATIAL_MEMORY_ANCHORS) {
+            const d = Math.hypot(
+              this.explorer.lanternWorldPos.x - anchor.x,
+              this.explorer.lanternWorldPos.z - anchor.z,
+            );
+            if (d <= MEMORY_ENTER_RADIUS_M && d < bestDist) {
+              const clear = this.occlusionCache.checkTarget(
+                `anchor:${anchor.id}`,
+                this.playerPos.x,
+                this.playerPos.z,
+                playerFloorY,
+                anchor.x,
+                anchor.z,
+                0,
+              );
+              if (clear) {
+                bestDist = d;
+                nextLatchedAnchor = anchor.id;
+              }
+            }
+          }
+        }
+      }
+    }
+    this.latchedMemoryAnchorId = nextLatchedAnchor;
+    this.memoryProximityActive = nextLatchedAnchor !== null;
+
+    const autoModeSnap = this.autoMode.update({
+      dt,
+      lanternInHand: activeLantern,
+      hasTraceTrigger: this.traceProximityActive,
+      hasMemoryTrigger: this.memoryProximityActive,
+    });
+    this.lanternTargetColor.setHex(autoModeSnap.modeTintHex);
+    this.explorer.lanternLight.color.lerp(
+      this.lanternTargetColor,
+      1 - Math.exp(-dt * 5.5),
+    );
+    if (
+      autoModeSnap.transitionChanged &&
+      activeLantern &&
+      this.phase === 'playing' &&
+      autoModeSnap.mode !== 'off'
+    ) {
+      this.audio.playLanternModeShift(autoModeSnap.mode);
     }
 
     // Gentle decay for generator fuse-blow spark flash + brief pilot lamp dip
@@ -2198,6 +3274,7 @@ export class CoastalStreetEngine {
     const nextActiveNode = this.getNextUndiscoveredNode();
     for (const node of this.routeNodes) {
       if (
+        !openingActive &&
         nextActiveNode &&
         node.id === nextActiveNode.id &&
         !node.discovered &&
@@ -2344,37 +3421,133 @@ export class CoastalStreetEngine {
       }
     }
 
-    // Cutaway roofs cleanly whenever the player steps inside any house or the lighthouse watchroom
+    // Cutaway roofs cleanly with doorway hysteresis whenever the player enters/exits any house or lighthouse
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
-    const isInsideBox = (b: { minX: number; maxX: number; minZ: number; maxZ: number }) =>
-      px >= b.minX && px <= b.maxX && pz >= b.minZ && pz <= b.maxZ;
+    const evaluateBuildingInside = (
+      buildingId: string,
+      bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+    ): boolean => {
+      const next = evaluateInteriorHysteresis(
+        px,
+        pz,
+        bounds,
+        this.interiorPresence.get(buildingId) ?? false,
+      );
+      this.interiorPresence.set(buildingId, next);
+      return next;
+    };
 
     let insideAnyBuilding = false;
-    const lockedSpec = ENTERABLE_HOUSE_SPECS[0];
-    const inLocked = isInsideBox(lockedSpec.interiorBounds);
+    const lockedSpec = getEnterableHouseSpec('locked_house');
+    const inLocked = lockedSpec
+      ? evaluateBuildingInside('locked_house', lockedSpec.interiorBounds)
+      : false;
     this.lockedHouse.roofGroup.visible = !inLocked;
     this.lockedHouse.interiorLight.intensity = inLocked ? 6.5 : 2.4;
     if (inLocked) insideAnyBuilding = true;
 
     BACKDROP_HOUSE_IDS.forEach((id, idx) => {
-      const spec = ENTERABLE_HOUSE_SPECS.find((s) => s.id === id);
+      const spec = getEnterableHouseSpec(id);
       const rig = this.backdropHouses[idx];
       if (!spec || !rig) return;
-      const inside = isInsideBox(spec.interiorBounds);
+      const inside = evaluateBuildingInside(spec.id, spec.interiorBounds);
       rig.roofGroup.visible = !inside;
-      rig.interiorLight.intensity = inside ? 6.5 : 2.4;
+      rig.interiorLight.intensity = inside
+        ? id === 'house_south'
+          ? 1.15
+          : 6.5
+        : id === 'house_south'
+          ? 0.55
+          : 2.4;
+      if (id === 'house_south' && this.melahatHouseRig) {
+        const onStairs = isOnMelahatStairs(px, pz);
+        const showUpper = shouldShowMelahatUpperFloor(
+          inside,
+          this.melahatFloor,
+          getMelahatStairProgress(px),
+          onStairs,
+        );
+        this.melahatHouseRig.upperFloorGroup.visible = showUpper;
+        // Hide only the single camera-facing exterior wall on both ground & upper floors
+        const wallVis = getMelahatWallCutawayVisibility(
+          inside,
+          this.camera.position.x - MELAHAT_HOUSE_CENTER.x,
+          this.camera.position.z - MELAHAT_HOUSE_CENTER.z,
+        );
+        const gWalls = this.melahatHouseRig.groundWalls;
+        if (inside && !showUpper) {
+          gWalls.north.visible = wallVis.north;
+          gWalls.south.visible = wallVis.south;
+          gWalls.east.visible = wallVis.east;
+          gWalls.west.visible = wallVis.west;
+        } else {
+          gWalls.north.visible = true;
+          gWalls.south.visible = true;
+          gWalls.east.visible = true;
+          gWalls.west.visible = true;
+        }
+        const uWalls = this.melahatHouseRig.upperWalls;
+        if (inside && showUpper) {
+          uWalls.north.visible = wallVis.north;
+          uWalls.south.visible = wallVis.south;
+          uWalls.east.visible = wallVis.east;
+          uWalls.west.visible = wallVis.west;
+        } else {
+          uWalls.north.visible = true;
+          uWalls.south.visible = true;
+          uWalls.east.visible = true;
+          uWalls.west.visible = true;
+        }
+      }
       if (inside) insideAnyBuilding = true;
     });
 
-    const inLighthouse = isInsideBox(LIGHTHOUSE_INTERIOR_BOUNDS);
+    const inLighthouse = evaluateBuildingInside('lighthouse', LIGHTHOUSE_INTERIOR_BOUNDS);
     this.lighthouse.roofGroup.visible = !inLighthouse;
     if (inLighthouse) insideAnyBuilding = true;
 
-    // Camera framing: independent 360-degree player orbit + solid obstacle pullback + interior overhead comfort
+    // Camera framing: opening storm/awakening cinema beats + player orbit + solid obstacle pullback + interior overhead
     if (this.phase === 'title') {
       _camTargetPos.set(Math.sin(elapsed * 0.22) * 1.4 + 2.2, 4.6, 18.2);
       _camLookAt.set(-1.2, 1.35, 4.2);
+    } else if (openingActive && openingSnap.stage === 'storm') {
+      const sp = Math.min(1, this.opening.getStageElapsed() / OPENING_STORM_DURATION_SEC);
+      _camTargetPos.set(
+        18.2 - sp * 1.6 + Math.sin(elapsed * 1.95) * 0.55,
+        2.15 + Math.cos(elapsed * 1.65) * 0.38,
+        14.6 + Math.sin(elapsed * 1.3) * 0.45,
+      );
+      _camLookAt.set(
+        24.0 + Math.sin(elapsed * 1.5) * 0.4,
+        0.55 + Math.sin(elapsed * 2.1) * 0.32,
+        8.0,
+      );
+    } else if (openingActive && openingSnap.stage === 'awakening') {
+      const ap = Math.min(1, this.opening.getStageElapsed() / OPENING_AWAKENING_DURATION_SEC);
+      const ease = 1 - Math.pow(1 - ap, 2);
+      _camTargetPos.set(
+        THREE.MathUtils.lerp(7.6, this.playerPos.x + 1.8, ease),
+        THREE.MathUtils.lerp(1.45, 3.6, ease),
+        THREE.MathUtils.lerp(12.2, this.playerPos.z + 6.4, ease),
+      );
+      _camLookAt.set(
+        THREE.MathUtils.lerp(4.2, this.playerPos.x - 0.6, ease),
+        THREE.MathUtils.lerp(0.65, 1.25, ease),
+        THREE.MathUtils.lerp(4.2, this.playerPos.z - 0.6, ease),
+      );
+    } else if (this.melahatResting) {
+      // Calm seated portrait framing showing the player on the divan, oil lamp, and wood stove together
+      _camTargetPos.set(
+        MELAHAT_HOUSE_CENTER.x - 0.15,
+        this.playerPos.y + 3.05,
+        MELAHAT_HOUSE_CENTER.z + 5.15,
+      );
+      _camLookAt.set(
+        MELAHAT_HOUSE_CENTER.x - 0.75,
+        this.playerPos.y + 0.92,
+        MELAHAT_HOUSE_CENTER.z - 0.55,
+      );
     } else {
       const portraitDist = this.camera.aspect < 0.75 ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
       const effectiveDist = insideAnyBuilding ? Math.min(portraitDist, 6.2) : portraitDist;
@@ -2383,7 +3556,7 @@ export class CoastalStreetEngine {
         { x: this.playerPos.x, z: this.playerPos.z },
         { yaw: this.cameraYaw, pitch: effectivePitch },
         effectiveDist,
-        1.45,
+        this.playerPos.y + 1.45,
       );
       const desired = insideAnyBuilding
         ? orbitPos
@@ -2392,17 +3565,26 @@ export class CoastalStreetEngine {
             orbitPos,
             CAMERA_BLOCKER_COLLIDERS,
           );
-      _camTargetPos.set(desired.x, Math.max(1.0, desired.y), desired.z);
+      _camTargetPos.set(desired.x, Math.max(this.playerPos.y + 1.0, desired.y), desired.z);
       _camLookAt.set(
         this.playerPos.x - Math.sin(this.cameraYaw) * (insideAnyBuilding ? 0.45 : 1.1),
-        insideAnyBuilding ? 1.05 : 1.38,
+        this.playerPos.y + (insideAnyBuilding ? 1.05 : 1.38),
         this.playerPos.z - Math.cos(this.cameraYaw) * (insideAnyBuilding ? 0.45 : 1.1),
       );
     }
 
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTargetPos.x, 4.5, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camTargetPos.y, 4.5, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camTargetPos.z, 4.5, dt);
+    const onMelahatStairNow = inMelahatHouse && isOnMelahatStairs(this.playerPos.x, this.playerPos.z);
+    const camDamp =
+      openingActive && openingSnap.stage === 'storm'
+        ? 6.5
+        : this.melahatResting
+          ? 2.8
+          : onMelahatStairNow
+            ? 3.6
+            : 4.5;
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTargetPos.x, camDamp, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camTargetPos.y, camDamp, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camTargetPos.z, camDamp, dt);
 
     _currentLookAt.x = THREE.MathUtils.damp(_currentLookAt.x, _camLookAt.x, 5.2, dt);
     _currentLookAt.y = THREE.MathUtils.damp(_currentLookAt.y, _camLookAt.y, 5.2, dt);

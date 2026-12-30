@@ -1,3 +1,4 @@
+import { MELAHAT_GROUND_PROPS, MELAHAT_HOUSE_CENTER, propBoxToCollider } from './melahatHouse';
 import { AabbCollider, Point2D, StreetBounds } from './types';
 
 export type ZoneId =
@@ -41,7 +42,11 @@ export interface ObstacleDef {
     | 'pier_crates'
     | 'storage_shed'
     | 'cable_spool'
-    | 'coastal_bench';
+    | 'coastal_bench'
+    | 'interior_furniture'
+    | 'interior_stove'
+    | 'npc_figure'
+    | 'lighthouse_stair';
   collider: AabbCollider;
   /** Optional center/dimensions for building matching visual geometry */
   x: number;
@@ -126,9 +131,55 @@ export const ENTERABLE_HOUSE_SPECS: readonly EnterableHouseSpec[] = [
   },
 ];
 
+export interface InteriorBounds2D {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/**
+ * Small doorway hysteresis buffer (meters) preventing roof cutaway and interior
+ * light flicker when the player stands or moves slightly along a doorway seam.
+ */
+export const INTERIOR_ENTER_MARGIN = 0.08;
+export const INTERIOR_EXIT_MARGIN = 0.24;
+
+export function getEnterableHouseSpec(id: EnterableHouseSpec['id']): EnterableHouseSpec | null {
+  return ENTERABLE_HOUSE_SPECS.find((s) => s.id === id) ?? null;
+}
+
+/**
+ * Evaluates whether the player should be treated as inside an interior volume
+ * using a symmetric-axis hysteresis buffer around the doorway/wall inner bounds.
+ */
+export function evaluateInteriorHysteresis(
+  x: number,
+  z: number,
+  bounds: InteriorBounds2D,
+  wasInside: boolean,
+  enterMargin = INTERIOR_ENTER_MARGIN,
+  exitMargin = INTERIOR_EXIT_MARGIN,
+): boolean {
+  if (wasInside) {
+    return (
+      x >= bounds.minX - exitMargin &&
+      x <= bounds.maxX + exitMargin &&
+      z >= bounds.minZ - exitMargin &&
+      z <= bounds.maxZ + exitMargin
+    );
+  }
+  return (
+    x >= bounds.minX + enterMargin &&
+    x <= bounds.maxX - enterMargin &&
+    z >= bounds.minZ + enterMargin &&
+    z <= bounds.maxZ - enterMargin
+  );
+}
+
 export const LIGHTHOUSE_CENTER: Point2D = { x: 38.8, z: -7.2 };
 export const LIGHTHOUSE_ROOM_HALF = 2.65;
-export const LIGHTHOUSE_INTERIOR_BOUNDS = {
+export const LIGHTHOUSE_INTERIOR_BOUNDS: InteriorBounds2D = {
   minX: LIGHTHOUSE_CENTER.x - LIGHTHOUSE_ROOM_HALF + 0.36,
   maxX: LIGHTHOUSE_CENTER.x + LIGHTHOUSE_ROOM_HALF - 0.36,
   minZ: LIGHTHOUSE_CENTER.z - LIGHTHOUSE_ROOM_HALF + 0.36,
@@ -447,6 +498,129 @@ function buildLighthouseWalls(): ObstacleDef[] {
   ];
 }
 
+function buildHouseInteriorObstacles(h: EnterableHouseSpec): ObstacleDef[] {
+  const tableX = h.x - h.width * 0.5 + 1.05;
+  const tableZ = h.z - h.depth * 0.22;
+  const chestX = h.x - h.width * 0.5 + 0.9;
+  const chestZ = h.z + h.depth * 0.5 - 1.15;
+  const shelfX = h.x - 0.2;
+  const shelfZ = h.z - h.depth * 0.5 + 0.62;
+
+  return [
+    {
+      id: `${h.id}_table`,
+      kind: 'interior_furniture',
+      x: tableX,
+      z: tableZ,
+      width: 0.88,
+      depth: 1.5,
+      height: 0.82,
+      blocksCamera: false,
+      collider: {
+        minX: tableX - 0.44,
+        maxX: tableX + 0.44,
+        minZ: tableZ - 0.75,
+        maxZ: tableZ + 0.75,
+        label: `${h.id}_table`,
+      },
+    },
+    {
+      id: `${h.id}_chest`,
+      kind: 'interior_furniture',
+      x: chestX,
+      z: chestZ,
+      width: 0.75,
+      depth: 1.1,
+      height: 0.52,
+      blocksCamera: false,
+      collider: {
+        minX: chestX - 0.375,
+        maxX: chestX + 0.375,
+        minZ: chestZ - 0.55,
+        maxZ: chestZ + 0.55,
+        label: `${h.id}_chest`,
+      },
+    },
+    {
+      id: `${h.id}_shelf`,
+      kind: 'interior_furniture',
+      x: shelfX,
+      z: shelfZ,
+      width: 1.45,
+      depth: 0.42,
+      height: 1.85,
+      blocksCamera: false,
+      collider: {
+        minX: shelfX - 0.725,
+        maxX: shelfX + 0.725,
+        minZ: shelfZ - 0.21,
+        maxZ: shelfZ + 0.21,
+        label: `${h.id}_shelf`,
+      },
+    },
+  ];
+}
+
+function buildMelahatHavenInteriorObstacles(): ObstacleDef[] {
+  return MELAHAT_GROUND_PROPS.map((prop) => ({
+    id: prop.id,
+    kind: prop.kind,
+    x: MELAHAT_HOUSE_CENTER.x + prop.localX,
+    z: MELAHAT_HOUSE_CENTER.z + prop.localZ,
+    width: prop.width,
+    depth: prop.depth,
+    height: prop.height,
+    blocksCamera: false,
+    collider: propBoxToCollider(prop),
+  }));
+}
+
+function buildLighthouseInteriorObstacles(): ObstacleDef[] {
+  // Exact footprints matching createLighthouse watchroom furniture (models.ts)
+  const deskX = LIGHTHOUSE_CENTER.x + 1.5;
+  const deskZ = LIGHTHOUSE_CENTER.z - 1.25;
+  const stairX = LIGHTHOUSE_CENTER.x + 1.62;
+  const stairZ = LIGHTHOUSE_CENTER.z + 1.55;
+  const stairR = 0.58;
+
+  return [
+    {
+      id: 'lighthouse_desk',
+      kind: 'interior_furniture',
+      x: deskX,
+      z: deskZ,
+      width: 0.85,
+      depth: 1.55,
+      height: 0.85,
+      blocksCamera: false,
+      collider: {
+        minX: deskX - 0.425,
+        maxX: deskX + 0.425,
+        minZ: deskZ - 0.775,
+        maxZ: deskZ + 0.775,
+        label: 'lighthouse_desk',
+      },
+    },
+    {
+      id: 'lighthouse_stair_core',
+      kind: 'lighthouse_stair',
+      x: stairX,
+      z: stairZ,
+      width: stairR * 2,
+      depth: stairR * 2,
+      height: 4.0,
+      blocksCamera: false,
+      collider: {
+        minX: stairX - stairR,
+        maxX: stairX + stairR,
+        minZ: stairZ - stairR,
+        maxZ: stairZ + stairR,
+        label: 'lighthouse_stair_core',
+      },
+    },
+  ];
+}
+
 /**
  * Single source of truth for static solid obstacles.
  * Every collider tightly matches its visual geometry; no random invisible walls.
@@ -457,6 +631,12 @@ export const WORLD_OBSTACLES: ObstacleDef[] = [
     buildHollowEastDoorWalls(h.id, h.x, h.z, h.width, h.depth, h.height, h.wallThickness, h.doorWidth),
   ),
   ...buildLighthouseWalls(),
+  // Interior furniture: generic shell layout for other 3 houses; bespoke two-story ground layout for house_south
+  ...ENTERABLE_HOUSE_SPECS.filter((h) => h.id !== 'house_south').flatMap((h) =>
+    buildHouseInteriorObstacles(h),
+  ),
+  ...buildMelahatHavenInteriorObstacles(),
+  ...buildLighthouseInteriorObstacles(),
   // Compact sheltered generator in the north-west technical alcove beside the utility pole
   {
     id: 'generator',

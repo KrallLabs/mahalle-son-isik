@@ -2,6 +2,13 @@ export class CoastalAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private seaGain: GainNode | null = null;
+  private seaFilter: BiquadFilterNode | null = null;
+  private rainGain: GainNode | null = null;
+  private hearthGain: GainNode | null = null;
+  private crackleTimer: number | null = null;
+  private stormLevel = 0.34;
+  private seaLevel = 0.34;
+  private hearthLevel = 0;
   private generatorOsc: OscillatorNode | null = null;
   private generatorGain: GainNode | null = null;
   private muted = false;
@@ -44,6 +51,7 @@ export class CoastalAudio {
       const seaFilter = this.ctx.createBiquadFilter();
       seaFilter.type = 'lowpass';
       seaFilter.frequency.value = 340;
+      this.seaFilter = seaFilter;
 
       const lfo = this.ctx.createOscillator();
       const lfoGain = this.ctx.createGain();
@@ -62,7 +70,52 @@ export class CoastalAudio {
       seaSource.start();
       lfo.start();
 
+      // Dedicated filtered rain & wind bed for the storm opening and outdoor atmosphere
+      const rainBufferSize = this.ctx.sampleRate * 2;
+      const rainBuffer = this.ctx.createBuffer(1, rainBufferSize, this.ctx.sampleRate);
+      const rainData = rainBuffer.getChannelData(0);
+      for (let i = 0; i < rainBufferSize; i++) {
+        rainData[i] = (Math.random() * 2 - 1) * 0.45;
+      }
+      const rainSource = this.ctx.createBufferSource();
+      rainSource.buffer = rainBuffer;
+      rainSource.loop = true;
+
+      const rainFilter = this.ctx.createBiquadFilter();
+      rainFilter.type = 'bandpass';
+      rainFilter.frequency.value = 1150;
+      rainFilter.Q.value = 0.7;
+
+      this.rainGain = this.ctx.createGain();
+      this.rainGain.gain.value = 0.025;
+      rainSource.connect(rainFilter);
+      rainFilter.connect(this.rainGain);
+      this.rainGain.connect(this.masterGain);
+      rainSource.start();
+
+      // Warm low stove hearth hum inside Melahat's safe haven
+      const hearthOsc = this.ctx.createOscillator();
+      hearthOsc.type = 'triangle';
+      hearthOsc.frequency.value = 68;
+      const hearthFilter = this.ctx.createBiquadFilter();
+      hearthFilter.type = 'lowpass';
+      hearthFilter.frequency.value = 180;
+      this.hearthGain = this.ctx.createGain();
+      this.hearthGain.gain.value = 0.0;
+      hearthOsc.connect(hearthFilter);
+      hearthFilter.connect(this.hearthGain);
+      this.hearthGain.connect(this.masterGain);
+      hearthOsc.start();
+
+      // Gentle occasional wood-stove crackle while inside the safe haven
+      this.crackleTimer = window.setInterval(() => {
+        if (this.hearthLevel > 0.25 && !this.muted && this.ctx?.state === 'running') {
+          this.playStoveCrackle();
+        }
+      }, 950);
+
       this.initialized = true;
+      this.setAtmosphereMix(this.stormLevel, this.hearthLevel, this.seaLevel);
     } catch {
       // Ignore audio failures on restricted devices
     }
@@ -77,6 +130,210 @@ export class CoastalAudio {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  setAtmosphereMix(stormLevel: number, hearthLevel: number, seaLevelOverride?: number): void {
+    this.stormLevel = Math.min(1, Math.max(0, stormLevel));
+    this.seaLevel = Math.min(1, Math.max(0, seaLevelOverride ?? stormLevel));
+    this.hearthLevel = Math.min(1, Math.max(0, hearthLevel));
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.seaGain) {
+      this.seaGain.gain.setTargetAtTime(0.035 + this.seaLevel * 0.225, now, 0.24);
+    }
+    if (this.seaFilter) {
+      // Muffle distant sea roar naturally inland and inside Melahat's house
+      this.seaFilter.frequency.setTargetAtTime(165 + this.seaLevel * 445, now, 0.26);
+    }
+    if (this.rainGain) {
+      this.rainGain.gain.setTargetAtTime(this.stormLevel * 0.095, now, 0.22);
+    }
+    if (this.hearthGain) {
+      this.hearthGain.gain.setTargetAtTime(this.hearthLevel * 0.055, now, 0.3);
+    }
+  }
+
+  private playStoveCrackle(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    if (Math.random() > 0.55) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(900 + Math.random() * 1400, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.028);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.018 * this.hearthLevel, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.038);
+  }
+
+  playStormThunderSoft(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(52, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 1.6);
+    filter.type = 'lowpass';
+    filter.frequency.value = 115;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 2.0);
+  }
+
+  /** Low stressed hull-timber groan used sparingly during the storm sinking beat. */
+  playStormCreakSoft(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    const base = 78 + Math.random() * 28;
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.62, now + 0.42);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.85, now + 0.72);
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(240 + Math.random() * 90, now);
+    filter.Q.value = 3.6;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.042, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.82);
+  }
+
+  /** Subtle damp iron mooring ring / cleat rattle during peak storm pitch. */
+  playMetalRiggingClink(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    oscA.type = 'triangle';
+    oscB.type = 'sine';
+    oscA.frequency.setValueAtTime(520 + Math.random() * 110, now);
+    oscB.frequency.setValueAtTime(845 + Math.random() * 160, now);
+    filter.type = 'bandpass';
+    filter.frequency.value = 760;
+    filter.Q.value = 2.4;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.022, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    oscA.connect(filter);
+    oscB.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + 0.26);
+    oscB.stop(now + 0.26);
+  }
+
+  playBreathSoft(gainScale = 1): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const scale = Math.max(0.15, Math.min(1, gainScale));
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 0.55);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.exponentialRampToValueAtTime(240, now + 0.5);
+    filter.Q.value = 1.6;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.045 * scale, now + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.55);
+  }
+
+  playDoorToggle(opening: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    // Soft timber hinge creak
+    const creak = this.ctx.createOscillator();
+    const creakFilter = this.ctx.createBiquadFilter();
+    const creakGain = this.ctx.createGain();
+    creak.type = 'sawtooth';
+    creak.frequency.setValueAtTime(opening ? 195 : 235, now);
+    creak.frequency.exponentialRampToValueAtTime(opening ? 268 : 168, now + 0.22);
+    creakFilter.type = 'bandpass';
+    creakFilter.frequency.setValueAtTime(opening ? 580 : 420, now);
+    creakFilter.Q.value = 3.2;
+    creakGain.gain.setValueAtTime(0.001, now);
+    creakGain.gain.linearRampToValueAtTime(0.022, now + 0.05);
+    creakGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    creak.connect(creakFilter);
+    creakFilter.connect(creakGain);
+    creakGain.connect(this.masterGain);
+    creak.start(now);
+    creak.stop(now + 0.26);
+
+    // Distinct wooden frame thud / iron latch click on close (or latch unhook on open)
+    const latch = this.ctx.createOscillator();
+    const latchGain = this.ctx.createGain();
+    const latchStart = opening ? now : now + 0.14;
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(opening ? 210 : 122, latchStart);
+    latch.frequency.exponentialRampToValueAtTime(opening ? 95 : 46, latchStart + (opening ? 0.06 : 0.11));
+    latchGain.gain.setValueAtTime(0.001, latchStart);
+    latchGain.gain.linearRampToValueAtTime(opening ? 0.048 : 0.092, latchStart + 0.008);
+    latchGain.gain.exponentialRampToValueAtTime(0.001, latchStart + (opening ? 0.075 : 0.13));
+    latch.connect(latchGain);
+    latchGain.connect(this.masterGain);
+    latch.start(latchStart);
+    latch.stop(latchStart + (opening ? 0.08 : 0.14));
+  }
+
+  playLanternWarmAwaken(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const body = this.ctx.createOscillator();
+    const overtone = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(196, now);
+    body.frequency.exponentialRampToValueAtTime(261.63, now + 0.55);
+    overtone.type = 'triangle';
+    overtone.frequency.setValueAtTime(392, now + 0.08);
+    overtone.frequency.exponentialRampToValueAtTime(329.63, now + 0.85);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.16);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+    body.connect(gain);
+    overtone.connect(gain);
+    gain.connect(this.masterGain);
+    body.start(now);
+    overtone.start(now + 0.08);
+    body.stop(now + 1.2);
+    overtone.stop(now + 1.1);
   }
 
   playFootstep(): void {
@@ -95,6 +352,33 @@ export class CoastalAudio {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.09);
+  }
+
+  playWoodFootstep(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const body = this.ctx.createOscillator();
+    const click = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    body.type = 'triangle';
+    body.frequency.setValueAtTime(148 + Math.random() * 26, now);
+    body.frequency.exponentialRampToValueAtTime(64, now + 0.085);
+    click.type = 'sine';
+    click.frequency.setValueAtTime(340 + Math.random() * 60, now);
+    click.frequency.exponentialRampToValueAtTime(135, now + 0.045);
+    filter.type = 'lowpass';
+    filter.frequency.value = 520;
+    gain.gain.setValueAtTime(0.068, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    body.connect(filter);
+    click.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    body.start(now);
+    click.start(now);
+    body.stop(now + 0.1);
+    click.stop(now + 0.06);
   }
 
   playNodeDiscovery(stepIndex: number): void {
@@ -312,6 +596,26 @@ export class CoastalAudio {
     }
   }
 
+  /** Subtle restrained audio shift when Anı Feneri automatically moves between normal, trace, and memory modes. */
+  playLanternModeShift(mode: 'normal' | 'trace' | 'memory'): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = mode === 'memory' ? 'sine' : 'triangle';
+    const startFreq = mode === 'memory' ? 329.63 : mode === 'trace' ? 277.18 : 220;
+    const endFreq = mode === 'memory' ? 392.0 : mode === 'trace' ? 293.66 : 196;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.24);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(mode === 'normal' ? 0.016 : 0.028, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.36);
+  }
+
   playSpatialEcho(): void {
     if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
@@ -387,6 +691,10 @@ export class CoastalAudio {
   }
 
   dispose(): void {
+    if (this.crackleTimer !== null) {
+      window.clearInterval(this.crackleTimer);
+      this.crackleTimer = null;
+    }
     this.stopGeneratorHum();
     if (this.ctx) {
       void this.ctx.close();

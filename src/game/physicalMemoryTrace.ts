@@ -54,6 +54,8 @@ export interface TraceVisibilityInput {
   unlockedStage: number;
   repaired: boolean;
   discovered: boolean;
+  /** Optional wall/floor line-of-sight check (defaults to true for backward compatibility) */
+  lineOfSightClear?: boolean;
 }
 
 export interface TraceVisibilityResult {
@@ -505,6 +507,59 @@ function createPhysicalTraceDefs(): readonly PhysicalTraceDef[] {
       yOffset: 0.076,
       countsAsCableColorClue: false,
     },
+
+    // G. Açılış bölümü kıyı izleri (kıyı enkazından sıcak ev girişine yönelen nötr izler)
+    {
+      id: 'trace_opening_driftwood',
+      layer: 'physical_trace',
+      kind: 'salt_scuff',
+      x: 1.45,
+      z: 6.2,
+      width: 1.95,
+      depth: 1.95,
+      rotY: -0.52,
+      decalKey: 'pierCorrosionDecal',
+      tintHex: '#e2b254',
+      maxOpacity: 0.78,
+      requiredStage: 0,
+      nodeId: null,
+      visibilityRule: 'lantern_only',
+      countsAsCableColorClue: false,
+    },
+    {
+      id: 'trace_opening_wet_steps',
+      layer: 'physical_trace',
+      kind: 'direction_mark',
+      x: -1.2,
+      z: 9.0,
+      width: 1.45,
+      depth: 1.9,
+      rotY: -2.32,
+      decalKey: 'chalkArrowDecal',
+      tintHex: '#d8a64e',
+      maxOpacity: 0.74,
+      requiredStage: 0,
+      nodeId: null,
+      visibilityRule: 'lantern_only',
+      countsAsCableColorClue: false,
+    },
+    {
+      id: 'trace_opening_porch_mud',
+      layer: 'physical_trace',
+      kind: 'salt_scuff',
+      x: -4.8,
+      z: 11.8,
+      width: 1.9,
+      depth: 1.9,
+      rotY: -1.55,
+      decalKey: 'repairMarkDecal',
+      tintHex: '#dfb15c',
+      maxOpacity: 0.76,
+      requiredStage: 0,
+      nodeId: null,
+      visibilityRule: 'lantern_only',
+      countsAsCableColorClue: false,
+    },
   ];
 }
 
@@ -516,17 +571,27 @@ export const PHYSICAL_TRACE_DEFS: readonly PhysicalTraceDef[] = createPhysicalTr
  * turning the lantern OFF hides hidden traces without wiping discovered progress.
  */
 export function evaluateTraceVisibility(input: TraceVisibilityInput): TraceVisibilityResult {
-  const { def, distanceToLantern, revealRadius, lanternActive, unlockedStage, repaired, discovered } = input;
+  const {
+    def,
+    distanceToLantern,
+    revealRadius,
+    lanternActive,
+    unlockedStage,
+    repaired,
+    discovered,
+    lineOfSightClear,
+  } = input;
   const stageUnlocked = unlockedStage >= def.requiredStage;
+  const losClear = lineOfSightClear !== false;
   const withinBeam = lanternActive > 0.04 && distanceToLantern <= revealRadius * 1.04;
   const clearlyLit = lanternActive > 0.35 && distanceToLantern <= revealRadius * 0.92;
   const repairBoostAllowed = def.visibilityRule === 'lantern_or_repaired' && repaired;
 
   // Stage-gated route arrows remain hidden until their preceding node puzzle is solved
   const allowedByStage = def.visibilityRule !== 'lantern_after_stage' || stageUnlocked;
-  const illuminatedByLantern = allowedByStage && withinBeam;
+  const illuminatedByLantern = allowedByStage && withinBeam && losClear;
   const shouldRender = illuminatedByLantern || repairBoostAllowed;
-  const shouldMarkDiscovered = allowedByStage && clearlyLit && !discovered;
+  const shouldMarkDiscovered = allowedByStage && clearlyLit && losClear && !discovered;
 
   return {
     shouldRender,
@@ -671,6 +736,7 @@ export class PhysicalMemoryTrace {
     lanternActiveFloat: number,
     repairedBoost: number,
     unlockedStage = 0,
+    isLineOfSightClear?: (traceId: string, worldPos: THREE.Vector3) => boolean,
   ): TraceUpdateSummary {
     let anyCableColorClueLit = false;
     const newlyDiscoveredIds: string[] = [];
@@ -680,6 +746,17 @@ export class PhysicalMemoryTrace {
 
     for (const item of this.items) {
       const dist = item.worldPos.distanceTo(this.revealVec);
+      const stageUnlocked = unlockedStage >= item.def.requiredStage;
+      const candidateInBeam =
+        lanternActiveFloat > 0.04 &&
+        dist <= revealRadius * 1.04 &&
+        (item.def.visibilityRule !== 'lantern_after_stage' || stageUnlocked);
+      // Only invoke wall/floor occlusion check for traces that are actually in range & unlocked
+      const losClear =
+        candidateInBeam && isLineOfSightClear
+          ? isLineOfSightClear(item.def.id, item.worldPos)
+          : true;
+
       const vis = evaluateTraceVisibility({
         def: item.def,
         distanceToLantern: dist,
@@ -688,6 +765,7 @@ export class PhysicalMemoryTrace {
         unlockedStage,
         repaired: isRepaired,
         discovered: item.discovered,
+        lineOfSightClear: losClear,
       });
 
       if (vis.shouldMarkDiscovered) {

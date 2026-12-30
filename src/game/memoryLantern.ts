@@ -166,3 +166,184 @@ export function classifyLanternButtonGesture(input: LanternGestureInput): Lanter
 
   return 'none';
 }
+
+// ---------------------------------------------------------------------------
+// Anı Feneri — Otomatik 3 Mod Sistemi (manuel mod menüsü veya pil yoktur)
+// Öncelik: memory (Anı Görüntüsü) > trace (Fiziksel İz) > normal (Normal Aydınlatma)
+// Fener elde değilse durum anında 'off' olur ve hiçbir mod çalışmaz.
+// ---------------------------------------------------------------------------
+
+export type AutoLanternMode = 'off' | 'normal' | 'trace' | 'memory';
+
+export const AUTO_LANTERN_MODE_LABELS: Record<Exclude<AutoLanternMode, 'off'>, string> = {
+  normal: 'Normal Aydınlatma',
+  trace: 'Fiziksel İz',
+  memory: 'Anı Görüntüsü',
+};
+
+export const AUTO_LANTERN_MODE_TINTS: Record<AutoLanternMode, number> = {
+  off: 0xffb463,
+  normal: 0xffc078,
+  trace: 0xf2a447,
+  memory: 0xdec7a4,
+};
+
+export const AUTO_MODE_PRIORITY_ORDER: readonly Exclude<AutoLanternMode, 'off'>[] = [
+  'memory',
+  'trace',
+  'normal',
+];
+
+export const TRACE_ENTER_RADIUS_M = 3.2;
+export const TRACE_EXIT_RADIUS_M = 3.9;
+export const MEMORY_ENTER_RADIUS_M = 3.8;
+export const MEMORY_EXIT_RADIUS_M = 4.6;
+
+export const MEMORY_ENTER_CONFIRM_S = 0.12;
+export const MEMORY_EXIT_LINGER_S = 0.45;
+export const TRACE_ENTER_CONFIRM_S = 0.15;
+export const TRACE_EXIT_LINGER_S = 0.55;
+
+export interface AutoLanternModeInput {
+  dt: number;
+  lanternInHand: boolean;
+  hasTraceTrigger: boolean;
+  hasMemoryTrigger: boolean;
+}
+
+export interface AutoLanternModeSnapshot {
+  mode: AutoLanternMode;
+  active: boolean;
+  label: string | null;
+  modeTintHex: number;
+  transitionChanged: boolean;
+}
+
+export function createIdleAutoLanternModeSnapshot(): AutoLanternModeSnapshot {
+  return {
+    mode: 'off',
+    active: false,
+    label: null,
+    modeTintHex: AUTO_LANTERN_MODE_TINTS.off,
+    transitionChanged: false,
+  };
+}
+
+/**
+ * Spatial hysteresis helper preventing rapid edge flicker when walking across a trigger boundary.
+ */
+export function evaluateDistanceWithHysteresis(
+  distance: number,
+  currentlyActive: boolean,
+  enterRadius: number,
+  exitRadius: number,
+): boolean {
+  if (!Number.isFinite(distance) || distance < 0) return false;
+  return currentlyActive ? distance <= exitRadius : distance <= enterRadius;
+}
+
+/**
+ * Deterministic automatic mode controller for Anı Feneri.
+ * - Strictly 'off' whenever the lantern is not held in hand (zero background scanning).
+ * - Transitions immediately to 'off' when stowed back in Cep.
+ * - Applies short enter confirmation & exit linger timers to prevent flicker on rapid movement.
+ * - Never includes battery, energy drain, charging, cooldown, or manual mode selection.
+ */
+export class AutoLanternModeController {
+  private currentMode: AutoLanternMode = 'off';
+  private memoryEnterTimer = 0;
+  private memoryExitTimer = 0;
+  private memoryLatched = false;
+  private traceEnterTimer = 0;
+  private traceExitTimer = 0;
+  private traceLatched = false;
+
+  getMode(): AutoLanternMode {
+    return this.currentMode;
+  }
+
+  getSnapshot(transitionChanged = false): AutoLanternModeSnapshot {
+    const mode = this.currentMode;
+    return {
+      mode,
+      active: mode !== 'off',
+      label: mode === 'off' ? null : AUTO_LANTERN_MODE_LABELS[mode],
+      modeTintHex: AUTO_LANTERN_MODE_TINTS[mode],
+      transitionChanged,
+    };
+  }
+
+  reset(): void {
+    this.currentMode = 'off';
+    this.memoryEnterTimer = 0;
+    this.memoryExitTimer = 0;
+    this.memoryLatched = false;
+    this.traceEnterTimer = 0;
+    this.traceExitTimer = 0;
+    this.traceLatched = false;
+  }
+
+  update(input: AutoLanternModeInput): AutoLanternModeSnapshot {
+    const prevMode = this.currentMode;
+    const dt = Number.isFinite(input.dt) ? Math.max(0, Math.min(0.25, input.dt)) : 0;
+
+    if (!input.lanternInHand) {
+      this.reset();
+      return this.getSnapshot(prevMode !== 'off');
+    }
+
+    // Memory trigger debounce & linger
+    if (input.hasMemoryTrigger) {
+      this.memoryExitTimer = 0;
+      if (!this.memoryLatched) {
+        this.memoryEnterTimer += dt;
+        if (this.memoryEnterTimer >= MEMORY_ENTER_CONFIRM_S) {
+          this.memoryLatched = true;
+          this.memoryEnterTimer = 0;
+        }
+      }
+    } else {
+      this.memoryEnterTimer = 0;
+      if (this.memoryLatched) {
+        this.memoryExitTimer += dt;
+        if (this.memoryExitTimer >= MEMORY_EXIT_LINGER_S) {
+          this.memoryLatched = false;
+          this.memoryExitTimer = 0;
+        }
+      }
+    }
+
+    // Trace trigger debounce & linger
+    if (input.hasTraceTrigger) {
+      this.traceExitTimer = 0;
+      if (!this.traceLatched) {
+        this.traceEnterTimer += dt;
+        if (this.traceEnterTimer >= TRACE_ENTER_CONFIRM_S) {
+          this.traceLatched = true;
+          this.traceEnterTimer = 0;
+        }
+      }
+    } else {
+      this.traceEnterTimer = 0;
+      if (this.traceLatched) {
+        this.traceExitTimer += dt;
+        if (this.traceExitTimer >= TRACE_EXIT_LINGER_S) {
+          this.traceLatched = false;
+          this.traceExitTimer = 0;
+        }
+      }
+    }
+
+    // Strict priority: memory > trace > normal
+    let nextMode: Exclude<AutoLanternMode, 'off'> = 'normal';
+    if (this.memoryLatched) {
+      nextMode = 'memory';
+    } else if (this.traceLatched) {
+      nextMode = 'trace';
+    }
+
+    this.currentMode = nextMode;
+    return this.getSnapshot(nextMode !== prevMode);
+  }
+}
+

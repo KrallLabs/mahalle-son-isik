@@ -1,7 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowRightLeft,
+  Backpack,
   BookOpen,
+  DoorClosed,
+  DoorOpen,
   Flame,
+  Hand,
   Lightbulb,
   LightbulbOff,
   MessageSquare,
@@ -9,6 +14,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Sofa,
   Volume2,
   VolumeX,
   Wrench,
@@ -22,6 +28,10 @@ import {
   TerminalPortId,
   TerminalShapeId,
 } from '../game/generatorPuzzle';
+import {
+  InventoryItemId,
+  InventorySection,
+} from '../game/inventory';
 import { classifyLanternButtonGesture } from '../game/memoryLantern';
 import {
   HOUSE_LOAD_SWITCHES,
@@ -127,6 +137,19 @@ interface GameHudProps {
   onCloseHumanDialogue: () => void;
   onAskHumanAboutEvidence: () => void;
   onCycleLanternContext: (direction: 1 | -1) => void;
+  onSkipOpeningIntro: () => void;
+  onPickUpOpeningLantern: () => void;
+  onFinishOpeningChapter: () => void;
+  onToggleMelahatDoor: () => void;
+  onToggleMelahatRest: () => void;
+  onOpenMelahatDialogue: () => void;
+  onAdvanceMelahatDialogue: () => void;
+  onCloseMelahatDialogue: () => void;
+  onSetInventoryOpen: (open: boolean) => void;
+  onHoldInventoryItem: (itemId: InventoryItemId) => void;
+  onReleaseHeldItem: () => void;
+  onMoveInventoryItem: (itemId: InventoryItemId, targetSection: InventorySection) => void;
+  onClearInventoryNotice: () => void;
 }
 
 const STICK_RADIUS = 42;
@@ -160,10 +183,24 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenHumanDialogue,
   onCloseHumanDialogue,
   onAskHumanAboutEvidence,
-  onCycleLanternContext,
+  onCycleLanternContext: _onCycleLanternContext,
+  onSkipOpeningIntro,
+  onPickUpOpeningLantern,
+  onFinishOpeningChapter,
+  onToggleMelahatDoor,
+  onToggleMelahatRest,
+  onOpenMelahatDialogue,
+  onAdvanceMelahatDialogue,
+  onCloseMelahatDialogue,
+  onSetInventoryOpen,
+  onHoldInventoryItem,
+  onReleaseHeldItem,
+  onMoveInventoryItem,
+  onClearInventoryNotice,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
+  const [inventoryTab, setInventoryTab] = useState<InventorySection>('cep');
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
 
   // Independent pointer IDs guarantee left joystick, right camera drag, and lantern button never interfere
@@ -180,6 +217,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   const suppressNextLanternClickRef = useRef(false);
 
   const isPlayable = snapshot.phase !== 'title';
+  const opening = snapshot.opening;
+  const isOpeningActive = isPlayable && opening.active;
+  const openingHasControl = !isOpeningActive || opening.playerHasControl;
+  const inventoryOpen = isPlayable && snapshot.inventory.open;
+  const showLanternControls = !isOpeningActive || opening.lanternFound;
   const showCompletionBanner = snapshot.phase === 'completed' && !snapshot.completionDismissed;
 
   const updateStick = (clientX: number, clientY: number) => {
@@ -267,8 +309,39 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <>
-      {/* Independent right-side camera touch orbit area (behind HUD buttons, separate from joystick) */}
-      {isPlayable && (
+      {/* Opening atmospheric overlays (pure CSS, zero backdrop-filter over WebGL) */}
+      {isOpeningActive && opening.screenVeilOpacity > 0.01 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-15"
+          style={{
+            backgroundColor: `rgba(4, 10, 16, ${Math.min(1, opening.screenVeilOpacity).toFixed(3)})`,
+          }}
+        />
+      )}
+      {isOpeningActive && opening.lightningFlash > 0.02 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-15"
+          style={{
+            backgroundColor: `rgba(205, 226, 245, ${(Math.min(1, opening.lightningFlash) * 0.32).toFixed(3)})`,
+          }}
+        />
+      )}
+      {isOpeningActive && opening.memoryHazeIntensity > 0.02 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-15"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 48%, rgba(8, 19, 29, 0) 34%, rgba(6, 14, 22, 0.78) 100%)',
+            opacity: Math.min(1, opening.memoryHazeIntensity),
+          }}
+        />
+      )}
+
+      {/* Independent right-side camera touch orbit area (disabled while Envanter is open) */}
+      {isPlayable && openingHasControl && !inventoryOpen && (
         <div
           aria-label="Kamera kontrol alanı"
           data-testid="camera-drag-zone"
@@ -282,70 +355,50 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between overflow-x-hidden">
-        <header className="flex items-start justify-between gap-2 px-3 pt-3 sm:px-6 sm:pt-4">
-          <div className="min-w-0 flex-1">
-            <div className="font-display text-base font-semibold leading-tight tracking-tight text-[#f3f7fa] sm:text-xl">
+        <header className="safe-header flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-display min-w-0 truncate text-[15px] font-semibold leading-tight tracking-tight text-[#f3f7fa] sm:text-xl">
               Mahalle: Son Işık
             </div>
 
-            {isPlayable && (
-              <div className="mt-1.5 flex max-w-[260px] flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#b5cad7] tabular-nums">
-                  <span className="font-medium text-[#e4eef5]">{snapshot.currentZoneLabel}</span>
-                  <span aria-hidden="true" className="text-[#567488]">·</span>
-                  <span
-                    className="flex items-center gap-1"
-                    aria-label={`Kablo rotası ${snapshot.discoveredCount} / ${snapshot.totalNodes}`}
-                  >
-                    {snapshot.nodes.map((node, idx) => (
-                      <span
-                        key={node.id}
-                        className={`inline-flex h-5 w-5 items-center justify-center rounded border text-[11px] font-semibold ${
-                          node.discovered
-                            ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
-                            : 'border-[#335064] bg-[#0c1b26] text-[#8ea9ba]'
-                        }`}
-                      >
-                        {idx + 1}
-                      </span>
-                    ))}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9ab4c5]">
-                  <span className={snapshot.lightingZones.street ? 'text-[#fcd34d]' : ''}>
-                    Sokak {snapshot.lightingZones.street ? 'açık' : 'kapalı'}
-                  </span>
-                  <span aria-hidden="true" className="text-[#456072]">·</span>
-                  <span className={snapshot.lightingZones.house ? 'text-[#fcd34d]' : ''}>
-                    Ev {snapshot.lightingZones.house ? 'açık' : 'kapalı'}
-                  </span>
-                  <span aria-hidden="true" className="text-[#456072]">·</span>
-                  <span className={snapshot.lightingZones.pier ? 'text-[#fcd34d]' : ''}>
-                    İskele {snapshot.lightingZones.pier ? 'açık' : 'kapalı'}
-                  </span>
-                </div>
-
-                {snapshot.apiSyncError && (
-                  <p className="text-[11px] leading-tight text-[#f6b26b]" role="status">
-                    Çevrimdışı mod: {snapshot.apiSyncError}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="pointer-events-auto relative flex shrink-0 items-center gap-1.5" onPointerDown={stopBubble}>
+            <div className="pointer-events-auto relative flex shrink-0 items-center gap-1 sm:gap-1.5" onPointerDown={stopBubble}>
             {isPlayable && (
               <button
                 type="button"
                 onClick={() => {
                   setSettingsOpen(false);
+                  setNotebookOpen(false);
+                  onSetInventoryOpen(!inventoryOpen);
+                }}
+                aria-label="Envanter"
+                aria-expanded={inventoryOpen}
+                data-testid="inventory-button"
+                className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11 ${
+                  inventoryOpen
+                    ? 'border-[#fbbf24] bg-[#193345]/95 text-[#fde68a]'
+                    : 'border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] hover:border-[#f59e0b]/60 hover:text-[#fde68a]'
+                }`}
+              >
+                <Backpack className="h-4 w-4" />
+                {snapshot.inventory.heldItemId && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#fbbf24]"
+                  />
+                )}
+              </button>
+            )}
+            {isPlayable && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  onSetInventoryOpen(false);
                   setNotebookOpen((prev) => !prev);
                 }}
                 aria-label="Gözlem defteri"
                 aria-expanded={notebookOpen}
-                className={`relative flex h-11 w-11 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
+                className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11 ${
                   notebookOpen
                     ? 'border-[#fbbf24] bg-[#193345]/95 text-[#fde68a]'
                     : 'border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] hover:border-[#f59e0b]/60 hover:text-[#fde68a]'
@@ -365,10 +418,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 onClick={() => {
                   setNotebookOpen(false);
+                  onSetInventoryOpen(false);
                   setSettingsOpen((prev) => !prev);
                 }}
                 aria-label="Kamera hassasiyeti"
-                className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11"
               >
                 <SlidersHorizontal className="h-4 w-4" />
               </button>
@@ -377,7 +431,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               onClick={onToggleMute}
               aria-label={snapshot.muted ? 'Sesi aç' : 'Sesi kapat'}
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11"
             >
               {snapshot.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
@@ -386,7 +440,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 onClick={onRestart}
                 aria-label="Tekrar oyna"
-                className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
@@ -491,7 +545,60 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
             )}
+            </div>
           </div>
+
+          {isPlayable && isOpeningActive && (
+            <div className="min-w-0 text-[12px] font-medium leading-snug text-[#cddce6]">
+              {opening.stageTitle}
+            </div>
+          )}
+
+          {isPlayable && !isOpeningActive && (
+            <div className="flex flex-col gap-0.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#b5cad7] tabular-nums">
+                <span className="font-medium text-[#e4eef5]">{snapshot.currentZoneLabel}</span>
+                <span aria-hidden="true" className="text-[#567488]">·</span>
+                <span
+                  className="flex items-center gap-1"
+                  aria-label={`Kablo rotası ${snapshot.discoveredCount} / ${snapshot.totalNodes}`}
+                >
+                  {snapshot.nodes.map((node, idx) => (
+                    <span
+                      key={node.id}
+                      className={`inline-flex h-5 w-5 items-center justify-center rounded border text-[11px] font-semibold ${
+                        node.discovered
+                          ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
+                          : 'border-[#335064] bg-[#0c1b26] text-[#8ea9ba]'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                  ))}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9ab4c5]">
+                <span className={snapshot.lightingZones.street ? 'text-[#fcd34d]' : ''}>
+                  Sokak {snapshot.lightingZones.street ? 'açık' : 'kapalı'}
+                </span>
+                <span aria-hidden="true" className="text-[#456072]">·</span>
+                <span className={snapshot.lightingZones.house ? 'text-[#fcd34d]' : ''}>
+                  Ev {snapshot.lightingZones.house ? 'açık' : 'kapalı'}
+                </span>
+                <span aria-hidden="true" className="text-[#456072]">·</span>
+                <span className={snapshot.lightingZones.pier ? 'text-[#fcd34d]' : ''}>
+                  İskele {snapshot.lightingZones.pier ? 'açık' : 'kapalı'}
+                </span>
+              </div>
+
+              {snapshot.apiSyncError && (
+                <p className="text-[11px] leading-tight text-[#f6b26b]" role="status">
+                  Çevrimdışı mod: {snapshot.apiSyncError}
+                </p>
+              )}
+            </div>
+          )}
         </header>
 
         {/* Non-blocking completion banner: player keeps full movement & camera control even while open */}
@@ -583,7 +690,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         {isPlayable && (
-          <div className="mt-auto flex flex-col gap-2 px-3 pb-3 sm:px-5 sm:pb-5">
+          <div className="safe-bottom mt-auto flex flex-col gap-2">
             {/* Compact grounded terminal distribution panel (non-blocking: movement & camera remain usable) */}
             {snapshot.nearGenerator &&
               !snapshot.generatorStarted &&
@@ -1104,8 +1211,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             )}
 
-            {/* Contextual near-node action trigger */}
-            {!snapshot.nodePuzzle.openNodeId &&
+            {/* Contextual near-node action trigger (suppressed during opening chapter) */}
+            {!isOpeningActive &&
+              !snapshot.nodePuzzle.openNodeId &&
               !snapshot.generatorPuzzle.panelOpen &&
               !snapshot.generatorStarted &&
               !snapshot.humanMemory.dialogueOpen &&
@@ -1135,7 +1243,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
 
             {/* Subtle grounded clue inspection note when near a discovered/nearby prop */}
-            {!snapshot.generatorPuzzle.panelOpen &&
+            {!isOpeningActive &&
+              !snapshot.generatorPuzzle.panelOpen &&
               !snapshot.nodePuzzle.openNodeId &&
               !snapshot.nodePuzzle.nearNodeId &&
               !snapshot.nearGenerator &&
@@ -1185,6 +1294,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             {!snapshot.nodePuzzle.openNodeId &&
               !snapshot.generatorPuzzle.panelOpen &&
               !snapshot.humanMemory.dialogueOpen &&
+              showLanternControls &&
               snapshot.lanternOn &&
               snapshot.lanternContext.activeLayer === 'physical' &&
               snapshot.notebook.activeInspectTarget && (
@@ -1224,7 +1334,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
 
             {/* Contextual Spatial Memory anchor prompt (Type C activeLayer === 'spatial') */}
-            {!snapshot.nodePuzzle.openNodeId &&
+            {!isOpeningActive &&
+              !snapshot.nodePuzzle.openNodeId &&
               !snapshot.generatorPuzzle.panelOpen &&
               !snapshot.humanMemory.dialogueOpen &&
               !snapshot.spatialMemory.activeEchoCaption &&
@@ -1297,7 +1408,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
 
             {/* Contextual prompt to talk to the nearby resident (Type C activeLayer === 'human') */}
-            {!snapshot.humanMemory.dialogueOpen &&
+            {!isOpeningActive &&
+              !snapshot.humanMemory.dialogueOpen &&
               !snapshot.nodePuzzle.openNodeId &&
               !snapshot.generatorPuzzle.panelOpen &&
               !snapshot.spatialMemory.activeEchoCaption &&
@@ -1317,7 +1429,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
 
             {/* Read-only Stage 5 Electrical/Mechanical Trace status readout (no puzzle spoilers) */}
-            {snapshot.electricalReading.active &&
+            {!isOpeningActive &&
+              snapshot.electricalReading.active &&
               snapshot.electricalReading.detail &&
               snapshot.lanternContext.activeLayer === 'electrical' &&
               !snapshot.nodePuzzle.openNodeId &&
@@ -1333,7 +1446,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
-            {snapshot.nearGenerator &&
+            {!isOpeningActive &&
+              snapshot.nearGenerator &&
               !snapshot.generatorStarted &&
               !snapshot.humanMemory.dialogueOpen &&
               (!snapshot.lanternOn || snapshot.lanternContext.activeLayer === 'electrical') && (
@@ -1374,137 +1488,563 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             )}
 
-            <p className="pointer-events-none mx-auto max-w-[360px] text-center text-[11px] leading-snug text-[#c5d6e1]">
-              {snapshot.hintText}
-            </p>
+            {/* Opening Stage 5: Dormant brass Anı Feneri pickup */}
+            {isOpeningActive && opening.canPickUpLantern && (
+              <div className="flex justify-center" onPointerDown={stopBubble}>
+                <button
+                  type="button"
+                  data-testid="pickup-lantern-button"
+                  onClick={onPickUpOpeningLantern}
+                  className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg border border-[#fde68a]/65 bg-[#f59e0b] px-5 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] active:bg-[#d97706] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                >
+                  <Lightbulb className="h-4 w-4 shrink-0" />
+                  <span>Feneri al</span>
+                </button>
+              </div>
+            )}
 
-            {/* Bottom ergonomic dual-thumb row: Left Joystick | Right Action Buttons */}
-            <div className="flex items-end justify-between gap-3">
-              {/* Direct, always-ready bottom-left virtual joystick */}
+            {/* Non-blocking pickup / Cep confirmation toast shown outside inventory drawer */}
+            {!inventoryOpen && snapshot.inventory.lastNotice && (
               <div
-                ref={padRef}
-                data-testid="movement-joystick"
-                onPointerDown={handlePadPointerDown}
-                onPointerMove={handlePadPointerMove}
-                onPointerUp={(e) => resetStick(e.pointerId)}
-                onPointerCancel={(e) => resetStick(e.pointerId)}
-                onLostPointerCapture={(e) => resetStick(e.pointerId)}
-                role="application"
-                aria-label="Yön kontrolü"
-                className="pointer-events-auto relative flex h-[104px] w-[104px] shrink-0 touch-none select-none items-center justify-center rounded-full border border-[#3a5c73] bg-[#0d202d]/78 sm:h-[112px] sm:w-[112px]"
+                role="status"
+                data-testid="inventory-toast"
+                onPointerDown={stopBubble}
+                className="pointer-events-auto mx-auto flex w-[min(340px,92vw)] items-start justify-between gap-2 rounded-lg border border-[#b48940]/75 bg-[#091823]/92 px-3 py-2 text-left"
               >
-                <div
-                  className="h-11 w-11 rounded-full border border-[#f59e0b]/75 bg-[#204056]"
-                  style={{
-                    transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
-                  }}
-                />
-              </div>
-
-              {/* Right-side compact controls (stop propagation so tapping never spins camera) */}
-              <div className="pointer-events-auto flex flex-col items-end gap-2" onPointerDown={stopBubble}>
-                {snapshot.lanternContext.canCycle && snapshot.lanternContext.activeLayer ? (
-                  <span className="pointer-events-none text-[10px] text-[#e4d2a8]">
-                    Kaydır: {snapshot.lanternContext.activeLabel} (
-                    {snapshot.lanternContext.availableLayers.indexOf(snapshot.lanternContext.activeLayer) + 1}
-                    /{snapshot.lanternContext.availableLayers.length})
-                  </span>
-                ) : (
-                  <span className="pointer-events-none text-[10px] text-[#9bb4c5]">
-                    Sağ alanı sürükle: kamera
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    suppressNextLanternClickRef.current = false;
-                    lanternGestureRef.current = {
-                      pointerId: e.pointerId,
-                      startX: e.clientX,
-                      startY: e.clientY,
-                      startMs: performance.now(),
-                    };
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  }}
-                  onPointerUp={(e) => {
-                    e.stopPropagation();
-                    const g = lanternGestureRef.current;
-                    if (!g || g.pointerId !== e.pointerId) return;
-                    lanternGestureRef.current = null;
-                    suppressNextLanternClickRef.current = true;
-                    const gesture = classifyLanternButtonGesture({
-                      dx: e.clientX - g.startX,
-                      dy: e.clientY - g.startY,
-                      durationMs: performance.now() - g.startMs,
-                    });
-                    if (gesture === 'toggle_lantern') {
-                      onToggleLantern();
-                    } else if (gesture === 'cycle_next' && snapshot.lanternContext.canCycle) {
-                      onCycleLanternContext(1);
-                    } else if (gesture === 'cycle_prev' && snapshot.lanternContext.canCycle) {
-                      onCycleLanternContext(-1);
-                    }
-                  }}
-                  onPointerCancel={(e) => {
-                    if (lanternGestureRef.current?.pointerId === e.pointerId) {
-                      lanternGestureRef.current = null;
-                      suppressNextLanternClickRef.current = true;
-                    }
-                  }}
-                  onLostPointerCapture={() => {
-                    lanternGestureRef.current = null;
-                  }}
-                  onClick={() => {
-                    if (suppressNextLanternClickRef.current) {
-                      suppressNextLanternClickRef.current = false;
-                      return;
-                    }
-                    onToggleLantern();
-                  }}
-                  className={`flex min-h-[44px] touch-none select-none items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
-                    snapshot.lanternOn
-                      ? 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
-                      : 'border-[#5a7d91] bg-[#163142]/92 text-[#d5e4ed] hover:border-[#fbbf24]'
-                  }`}
-                >
-                  {snapshot.lanternOn ? (
-                    <LightbulbOff className="h-4 w-4 shrink-0" />
-                  ) : (
-                    <Lightbulb className="h-4 w-4 shrink-0 text-[#fbbf24]" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium leading-snug text-[#f3e2b2]">
+                    {snapshot.inventory.lastNotice}
+                  </p>
+                  {isOpeningActive && opening.lanternFound && !snapshot.lanternOn && (
+                    <p className="mt-0.5 text-[11px] leading-snug text-[#b5cad7]">
+                      Elinize almak için sağ alttaki “Feneri çıkar” düğmesine dokunun.
+                    </p>
                   )}
-                  <span>{snapshot.lanternOn ? 'Feneri kapat' : 'Feneri aç'}</span>
-                </button>
-
+                </div>
                 <button
                   type="button"
-                  disabled={!snapshot.lanternOn}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onLanternFocus(true);
-                  }}
-                  onPointerUp={(e) => {
-                    e.stopPropagation();
-                    onLanternFocus(false);
-                  }}
-                  onPointerLeave={() => onLanternFocus(false)}
-                  onPointerCancel={() => onLanternFocus(false)}
-                  className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
-                    !snapshot.lanternOn
-                      ? 'cursor-not-allowed border-[#243947] bg-[#0e1e29]/85 text-[#6d8798]'
-                      : snapshot.lanternFocused
-                        ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
-                        : 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
-                  }`}
+                  onClick={onClearInventoryNotice}
+                  aria-label="Bildirimi kapat"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#9cb7c8] hover:text-[#fde68a]"
                 >
-                  <Flame className="h-4 w-4 shrink-0" />
-                  <span>{snapshot.lanternFocused ? 'Fener güçlü' : 'Feneri büyüt'}</span>
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-            </div>
+            )}
+
+            {/* Melahat safe-haven multi-line dialogue card (opening welcome + revisit greetings) */}
+            {isPlayable && snapshot.melahatHaven.dialogueOpen && snapshot.melahatHaven.dialogueLine && (
+              <div
+                onPointerDown={stopBubble}
+                role="dialog"
+                aria-label="Melahat"
+                className="pointer-events-auto mx-auto w-[min(356px,92vw)] rounded-xl border border-[#b48940]/85 bg-[#0b1a25]/96 p-4 text-left"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[#f3dca0]">Melahat</div>
+                  <button
+                    type="button"
+                    onClick={onCloseMelahatDialogue}
+                    aria-label="Diyaloğu kapat"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9bb3c2] transition-colors hover:text-[#f0dca8]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <p className="mt-1.5 text-sm leading-relaxed text-[#e1eaf0]">
+                  {snapshot.melahatHaven.dialogueLine}
+                </p>
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#8fa7b6]">
+                    {snapshot.melahatHaven.dialogueStep + 1} / {snapshot.melahatHaven.dialogueTotal}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {snapshot.melahatHaven.dialogueMode === 'opening' &&
+                      snapshot.melahatHaven.dialogueStep + 1 < snapshot.melahatHaven.dialogueTotal && (
+                        <button
+                          type="button"
+                          onClick={onFinishOpeningChapter}
+                          className="flex min-h-[44px] items-center justify-center rounded-lg border border-[#3a5566] bg-[#10222f] px-3 text-xs font-medium text-[#cbd9e3] transition-colors hover:border-[#b48940]/70"
+                        >
+                          Mahalleye dön
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={onAdvanceMelahatDialogue}
+                      className="flex min-h-[44px] items-center justify-center rounded-lg bg-[#f59e0b] px-4 py-2 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                    >
+                      {snapshot.melahatHaven.dialogueStep + 1 < snapshot.melahatHaven.dialogueTotal
+                        ? 'Devam'
+                        : snapshot.melahatHaven.dialogueMode === 'opening'
+                          ? 'Mahalleye dön'
+                          : 'Kapat'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Minimal contextual safe-haven controls (no survival meters or timers) */}
+            {isPlayable &&
+              openingHasControl &&
+              !snapshot.melahatHaven.dialogueOpen &&
+              !snapshot.humanMemory.dialogueOpen &&
+              (snapshot.melahatHaven.nearDoor ||
+                snapshot.melahatHaven.nearDivan ||
+                snapshot.melahatHaven.resting ||
+                snapshot.melahatHaven.nearMelahat) && (
+                <div className="flex flex-wrap items-center justify-center gap-2" onPointerDown={stopBubble}>
+                  {snapshot.melahatHaven.nearDoor && !snapshot.melahatHaven.resting && (
+                    <button
+                      type="button"
+                      onClick={onToggleMelahatDoor}
+                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#4c697a] bg-[#0f2230]/94 px-3.5 py-2 text-xs font-medium text-[#e1eaf0] transition-colors hover:border-[#fbbf24]/80 whitespace-nowrap sm:text-sm"
+                    >
+                      {snapshot.melahatHaven.doorOpen ? (
+                        <DoorClosed className="h-4 w-4 shrink-0 text-[#f3dca0]" />
+                      ) : (
+                        <DoorOpen className="h-4 w-4 shrink-0 text-[#f3dca0]" />
+                      )}
+                      <span>{snapshot.melahatHaven.doorOpen ? 'Kapıyı kapat' : 'Kapıyı aç'}</span>
+                    </button>
+                  )}
+                  {(snapshot.melahatHaven.nearDivan || snapshot.melahatHaven.resting) && (
+                    <button
+                      type="button"
+                      onClick={onToggleMelahatRest}
+                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#b48940]/80 bg-[#152836]/95 px-3.5 py-2 text-xs font-medium text-[#f3dca0] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
+                    >
+                      <Sofa className="h-4 w-4 shrink-0" />
+                      <span>{snapshot.melahatHaven.resting ? 'Kalk' : 'Dinlen'}</span>
+                    </button>
+                  )}
+                  {snapshot.melahatHaven.nearMelahat && !snapshot.melahatHaven.resting && (
+                    <button
+                      type="button"
+                      onClick={onOpenMelahatDialogue}
+                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#b48940]/85 bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f3dca0] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
+                    >
+                      <MessageSquare className="h-4 w-4 shrink-0" />
+                      <span>Konuş: Melahat</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+            {/* Narrative caption during opening chapter OR regular bottom hint */}
+            {isOpeningActive ? (
+              opening.stageCaption && (
+                <p className="pointer-events-none mx-auto max-w-[min(328px,88vw)] rounded-md bg-[#07131c]/62 px-3 py-1 text-center text-[12px] leading-snug text-[#e2ecf3]">
+                  {opening.stageCaption}
+                </p>
+              )
+            ) : (
+              <p className="pointer-events-none mx-auto max-w-[min(352px,90vw)] rounded-md bg-[#07131c]/54 px-2.5 py-1 text-center text-[11px] leading-snug text-[#cbdbe6]">
+                {snapshot.hintText}
+              </p>
+            )}
+
+            {/* Opening Stage 1-2 minimal non-blocking skip affordance */}
+            {isOpeningActive && opening.canSkipIntroBeat && (
+              <div className="flex justify-end" onPointerDown={stopBubble}>
+                <button
+                  type="button"
+                  onClick={onSkipOpeningIntro}
+                  className="pointer-events-auto min-h-[44px] rounded-lg border border-[#3a5566] bg-[#0b1923]/88 px-4 text-xs font-medium text-[#dce6ed] transition-colors hover:border-[#fbbf24]/70 hover:text-[#fde68a]"
+                >
+                  Geç
+                </button>
+              </div>
+            )}
+
+            {/* Bottom ergonomic dual-thumb row (hidden while Envanter is open to prevent accidental movement) */}
+            {openingHasControl && !inventoryOpen && (
+              <div className="flex items-end justify-between gap-3">
+                {/* Direct, always-ready bottom-left virtual joystick */}
+                <div
+                  ref={padRef}
+                  data-testid="movement-joystick"
+                  onPointerDown={handlePadPointerDown}
+                  onPointerMove={handlePadPointerMove}
+                  onPointerUp={(e) => resetStick(e.pointerId)}
+                  onPointerCancel={(e) => resetStick(e.pointerId)}
+                  onLostPointerCapture={(e) => resetStick(e.pointerId)}
+                  role="application"
+                  aria-label="Yön kontrolü"
+                  className="pointer-events-auto relative flex h-[104px] w-[104px] shrink-0 touch-none select-none items-center justify-center rounded-full border border-[#3a5c73] bg-[#0d202d]/78 sm:h-[112px] sm:w-[112px]"
+                >
+                  <div
+                    className="h-11 w-11 rounded-full border border-[#f59e0b]/75 bg-[#204056]"
+                    style={{
+                      transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
+                    }}
+                  />
+                </div>
+
+                {/* Right-side compact controls (stop propagation so tapping never spins camera) */}
+                {showLanternControls && (
+                  <div className="pointer-events-auto flex flex-col items-end gap-2" onPointerDown={stopBubble}>
+                    {snapshot.autoLanternMode.active && snapshot.autoLanternMode.label ? (
+                      <span
+                        data-testid="auto-lantern-mode-label"
+                        className={`pointer-events-none text-[10px] font-medium tracking-wide ${
+                          snapshot.autoLanternMode.mode === 'memory'
+                            ? 'text-[#ede0c8]'
+                            : snapshot.autoLanternMode.mode === 'trace'
+                              ? 'text-[#fbbf24]'
+                              : 'text-[#d9c39b]'
+                        }`}
+                      >
+                        {snapshot.autoLanternMode.label}
+                      </span>
+                    ) : (
+                      <span className="pointer-events-none text-[10px] text-[#9bb4c5]">
+                        Sağ alanı sürükle: kamera
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="lantern-toggle-button"
+                      aria-label={snapshot.lanternOn ? 'Anı Fenerini cebe koy' : 'Anı Fenerini cepten çıkar'}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        suppressNextLanternClickRef.current = false;
+                        lanternGestureRef.current = {
+                          pointerId: e.pointerId,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          startMs: performance.now(),
+                        };
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        const g = lanternGestureRef.current;
+                        if (!g || g.pointerId !== e.pointerId) return;
+                        lanternGestureRef.current = null;
+                        suppressNextLanternClickRef.current = true;
+                        const gesture = classifyLanternButtonGesture({
+                          dx: e.clientX - g.startX,
+                          dy: e.clientY - g.startY,
+                          durationMs: performance.now() - g.startMs,
+                        });
+                        if (gesture === 'toggle_lantern') {
+                          onToggleLantern();
+                        }
+                      }}
+                      onPointerCancel={(e) => {
+                        if (lanternGestureRef.current?.pointerId === e.pointerId) {
+                          lanternGestureRef.current = null;
+                          suppressNextLanternClickRef.current = true;
+                        }
+                      }}
+                      onLostPointerCapture={() => {
+                        lanternGestureRef.current = null;
+                      }}
+                      onClick={() => {
+                        if (suppressNextLanternClickRef.current) {
+                          suppressNextLanternClickRef.current = false;
+                          return;
+                        }
+                        onToggleLantern();
+                      }}
+                      className={`flex min-h-[44px] touch-none select-none items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
+                        snapshot.lanternOn
+                          ? 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
+                          : 'border-[#5a7d91] bg-[#163142]/92 text-[#d5e4ed] hover:border-[#fbbf24]'
+                      }`}
+                    >
+                      {snapshot.lanternOn ? (
+                        <LightbulbOff className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <Lightbulb className="h-4 w-4 shrink-0 text-[#fbbf24]" />
+                      )}
+                      <span>{snapshot.lanternOn ? 'Cebe koy' : 'Feneri çıkar'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!snapshot.lanternOn}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onLanternFocus(true);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        onLanternFocus(false);
+                      }}
+                      onPointerLeave={() => onLanternFocus(false)}
+                      onPointerCancel={() => onLanternFocus(false)}
+                      className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
+                        !snapshot.lanternOn
+                          ? 'cursor-not-allowed border-[#243947] bg-[#0e1e29]/85 text-[#6d8798]'
+                          : snapshot.lanternFocused
+                            ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
+                            : 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
+                      }`}
+                    >
+                      <Flame className="h-4 w-4 shrink-0" />
+                      <span>{snapshot.lanternFocused ? 'Fener güçlü' : 'Feneri büyüt'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
+
+      {/* Unified Portrait Mobile Inventory Drawer (Cep + Çanta) — locks movement & camera while open */}
+      {inventoryOpen && (
+        <div
+          className="safe-modal pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#040c14]/72"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) {
+              onSetInventoryOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Envanter"
+            data-testid="inventory-panel"
+            onPointerDown={stopBubble}
+            className="flex max-h-[82vh] w-[min(392px,96vw)] flex-col rounded-xl border border-[#3a576a] bg-[#0b1a25]/97 text-left"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 border-b border-[#243d4d] px-4 py-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-[#fde68a]">Envanter</h2>
+                <p className="text-[11px] text-[#9ab4c5]">
+                  Kapasite: {snapshot.inventory.capacityPolicyLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSetInventoryOpen(false)}
+                aria-label="Envanteri kapat"
+                className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#2a4354] bg-[#102433] text-[#dce6ed] transition-colors hover:border-[#fbbf24] hover:text-[#fde68a]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Active held-item status strip (strictly separate from Cep/Çanta storage) */}
+            <div className="flex items-center justify-between gap-2 border-b border-[#203645] bg-[#0e202c] px-4 py-2.5">
+              <div className="flex min-w-0 items-center gap-2 text-xs">
+                <Hand className="h-4 w-4 shrink-0 text-[#fbbf24]" />
+                {snapshot.inventory.heldItemName ? (
+                  <span className="truncate text-[#f3e2b2]">
+                    Elde: <strong className="font-semibold">{snapshot.inventory.heldItemName}</strong>
+                  </span>
+                ) : (
+                  <span className="truncate text-[#9ab4c5]">Eller boş</span>
+                )}
+              </div>
+              {snapshot.inventory.heldItemId && (
+                <button
+                  type="button"
+                  onClick={onReleaseHeldItem}
+                  className="flex min-h-[38px] shrink-0 items-center justify-center rounded-lg border border-[#c79338] bg-[#1b3242] px-3 text-xs font-medium text-[#fde68a] transition-colors hover:border-[#fbbf24] hover:bg-[#244156]"
+                >
+                  {snapshot.inventory.heldItemSection === 'cep' ? 'Cebe koy' : 'Çantaya koy'}
+                </button>
+              )}
+            </div>
+
+            {/* Section Tabs: Cep / Çanta */}
+            <div role="tablist" aria-label="Envanter bölümleri" className="grid grid-cols-2 gap-2 px-4 pt-3">
+              {([
+                { id: 'cep' as const, label: 'Cep', count: snapshot.inventory.pocketItems.length },
+                { id: 'canta' as const, label: 'Çanta', count: snapshot.inventory.bagItems.length },
+              ]).map((tab) => {
+                const active = inventoryTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`inventory-tab-${tab.id}`}
+                    onClick={() => setInventoryTab(tab.id)}
+                    className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-sm font-semibold transition-colors ${
+                      active
+                        ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
+                        : 'border-[#2f4b5e] bg-[#102433] text-[#d5e2ea] hover:border-[#b48940]'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
+                        active ? 'bg-[#111921]/20 text-[#111921]' : 'bg-[#193345] text-[#9ec0d4]'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Visible transfer/lock notice */}
+            {snapshot.inventory.lastNotice && (
+              <div
+                role="status"
+                className="mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-[#3a596c] bg-[#132938] px-3 py-2 text-[11px] text-[#dce8f0]"
+              >
+                <span className="leading-snug">{snapshot.inventory.lastNotice}</span>
+                <button
+                  type="button"
+                  onClick={onClearInventoryNotice}
+                  aria-label="Bildirimi kapat"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#9cb7c8] hover:text-[#fde68a]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Item list for selected section */}
+            <div className="flex-1 overflow-y-auto px-4 py-3">
+              {(() => {
+                const items =
+                  inventoryTab === 'cep'
+                    ? snapshot.inventory.pocketItems
+                    : snapshot.inventory.bagItems;
+                if (items.length === 0) {
+                  return (
+                    <p className="rounded-lg border border-dashed border-[#2c4657] bg-[#0e1f2b] px-3 py-5 text-center text-xs leading-relaxed text-[#9db6c6]">
+                      {inventoryTab === 'cep'
+                        ? 'Cep bölümünde henüz eşya yok. Anı Feneri bulunduğunda burada saklanır.'
+                        : 'Çanta bölümünde henüz eşya yok.'}
+                    </p>
+                  );
+                }
+
+                return (
+                  <ul className="space-y-2.5">
+                    {items.map((item) => {
+                      const otherSection: InventorySection = item.section === 'cep' ? 'canta' : 'cep';
+                      const otherLabel = otherSection === 'cep' ? 'Cebe taşı' : 'Çantaya taşı';
+                      const storedLabel = item.section === 'cep' ? 'Cepte' : 'Çantada';
+                      return (
+                        <li
+                          key={item.id}
+                          data-testid={`inventory-item-${item.id}`}
+                          className={`rounded-xl border p-3 ${
+                            item.held
+                              ? 'border-[#fbbf24] bg-[#172c3a]'
+                              : 'border-[#274152] bg-[#102331]'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border ${
+                                item.icon === 'lantern'
+                                  ? 'border-[#b48940]/80 bg-[#231d12] text-[#fbbf24]'
+                                  : 'border-[#3a5c73] bg-[#132938] text-[#dce6ed]'
+                              }`}
+                            >
+                              {item.icon === 'lantern' ? (
+                                <Flame className="h-5 w-5" />
+                              ) : (
+                                <BookOpen className="h-5 w-5" />
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="text-sm font-semibold text-[#f1e1b5]">
+                                  {item.name}
+                                </span>
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                    item.held
+                                      ? 'border-[#fbbf24] bg-[#f59e0b]/20 text-[#fde68a]'
+                                      : 'border-[#324f63] bg-[#0c1b26] text-[#9eb9ca]'
+                                  }`}
+                                >
+                                  {item.held ? 'Elde' : storedLabel}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs leading-snug text-[#c0d2de]">
+                                {item.description}
+                              </p>
+                              {item.id === 'gozlem_defteri' && (
+                                <p className="mt-1 text-[11px] tabular-nums text-[#9eb9ca]">
+                                  {snapshot.notebook.loggedCount} / {snapshot.notebook.totalTraceCount} gözlem kayıtlı
+                                </p>
+                              )}
+                              {item.lockedToSection && item.lockedReason && (
+                                <p className="mt-1 text-[11px] text-[#8da8b9]">
+                                  {item.lockedReason}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            {item.holdable && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  item.held ? onReleaseHeldItem() : onHoldInventoryItem(item.id)
+                                }
+                                className={`flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                                  item.held
+                                    ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921] hover:bg-[#fbbf24]'
+                                    : 'border-[#c79338] bg-[#162d3d] text-[#fde68a] hover:border-[#fbbf24] hover:bg-[#1e3a4e]'
+                                }`}
+                              >
+                                <Hand className="h-3.5 w-3.5 shrink-0" />
+                                <span>
+                                  {item.held
+                                    ? item.section === 'cep'
+                                      ? 'Cebe koy'
+                                      : 'Çantaya koy'
+                                    : 'Eline al'}
+                                </span>
+                              </button>
+                            )}
+
+                            {item.id === 'gozlem_defteri' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSetInventoryOpen(false);
+                                  setNotebookOpen(true);
+                                }}
+                                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#3a596c] bg-[#112432] px-3 text-xs font-medium text-[#e4eef5] transition-colors hover:border-[#b48940] whitespace-nowrap"
+                              >
+                                <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                                <span>Defteri aç</span>
+                              </button>
+                            )}
+
+                            {!item.lockedToSection && (
+                              <button
+                                type="button"
+                                onClick={() => onMoveInventoryItem(item.id, otherSection)}
+                                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#2f4a5d] bg-[#0e1f2b] px-3 text-xs font-medium text-[#cbd9e3] transition-colors hover:border-[#8da8b9] whitespace-nowrap"
+                              >
+                                <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
+                                <span>{otherLabel}</span>
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };

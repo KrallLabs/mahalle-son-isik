@@ -217,6 +217,27 @@ export const FIELD_NOTEBOOK_ENTRY_DEFS: readonly FieldNotebookEntryDef[] = [
     observation:
       'Taş zeminde kayıt masasına doğru çekilmiş bir bakım sandığının izi ve ince pirinç talaşı seçiliyor.',
   },
+  {
+    traceId: 'trace_opening_driftwood',
+    title: 'Kıyı Sürüklenme İzi',
+    zoneLabel: 'Sahil Sokağı',
+    observation:
+      'Islak taşlarda tuzlu yosun, kırık tahta parçası ve iç kesime doğru uzanan hafif bir sürtünme izi duruyor.',
+  },
+  {
+    traceId: 'trace_opening_wet_steps',
+    title: 'Islak Adım İzleri',
+    zoneLabel: 'Sahil Sokağı',
+    observation:
+      'Parke taşlarında sokağın güneybatı kenarına doğru aralıklı ıslak ayak izleri seçiliyor; kime ait oldukları belli değil.',
+  },
+  {
+    traceId: 'trace_opening_porch_mud',
+    title: 'Eşik Önü Çamur İzi',
+    zoneLabel: 'Sahil Sokağı',
+    observation:
+      'Taş yolun başında ıslak tuz birikintisi ve kapı sundurmasına doğru yönelen silik bir bot izi görülüyor.',
+  },
 ];
 
 const ENTRY_MAP = new Map<string, FieldNotebookEntryDef>(

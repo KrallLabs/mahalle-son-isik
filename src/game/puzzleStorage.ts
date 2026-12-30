@@ -4,6 +4,10 @@ import {
   GeneratorPuzzleState,
   TerminalPortId,
 } from './generatorPuzzle';
+import {
+  normalizePersistedInventory,
+  PersistedInventoryState,
+} from './inventory';
 
 export const PUZZLE_STORAGE_KEY = 'mahalle_son_isik_puzzle_v2';
 export const LEGACY_PUZZLE_STORAGE_KEY_V1 = 'mahalle_son_isik_puzzle_v1';
@@ -20,6 +24,10 @@ export interface PersistedPuzzleRecord {
   /** Optional physical trace IDs explicitly inspected & logged in the field notebook */
   inspectedTraceIds?: string[];
   streetLit: boolean;
+  /** Optional opening chapter completion flag (backward-compatible with older saves) */
+  openingCompleted?: boolean;
+  /** Optional unified Cep/Çanta inventory state (backward-compatible with older saves) */
+  inventory?: PersistedInventoryState;
   /** Present when migrated non-destructively from mahalle_son_isik_puzzle_v1 */
   migratedFromVersion?: 1;
 }
@@ -95,6 +103,9 @@ function normalizeRecordPayload(
     discoveredTraceIds,
     inspectedTraceIds,
     streetLit: Boolean(raw.streetLit || merged.streetLit),
+    openingCompleted:
+      typeof raw.openingCompleted === 'boolean' ? raw.openingCompleted : undefined,
+    inventory: normalizePersistedInventory(raw.inventory),
   };
   if (migratedFromV1 || raw.migratedFromVersion === 1) {
     record.migratedFromVersion = 1;

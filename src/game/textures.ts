@@ -20,6 +20,8 @@ export interface ProceduralTexturePack {
   windowCurtainMap: THREE.CanvasTexture;
   windowSilhouetteAMap: THREE.CanvasTexture;
   windowSilhouetteBMap: THREE.CanvasTexture;
+  roofTileMap: THREE.CanvasTexture;
+  rainGlassMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -658,6 +660,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const windowCurtainMap = makeWarmWindowTexture(anisotropy, 'curtain');
   const windowSilhouetteAMap = makeWarmWindowTexture(anisotropy, 'lamp_plant');
   const windowSilhouetteBMap = makeWarmWindowTexture(anisotropy, 'figure_hint');
+  const roofTileMap = makeClayRoofTileTexture(anisotropy);
+  const rainGlassMap = makeRainGlassTexture(anisotropy);
 
   return {
     cobbleMap,
@@ -679,6 +683,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     windowCurtainMap,
     windowSilhouetteAMap,
     windowSilhouetteBMap,
+    roofTileMap,
+    rainGlassMap,
     dispose: () => {
       cobbleMap.dispose();
       cobbleRoughness.dispose();
@@ -699,6 +705,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
       windowCurtainMap.dispose();
       windowSilhouetteAMap.dispose();
       windowSilhouetteBMap.dispose();
+      roofTileMap.dispose();
+      rainGlassMap.dispose();
     },
   };
 }
@@ -797,6 +805,103 @@ function makeWarmWindowTexture(
   ctx.fillStyle = '#2d2118';
   ctx.fillRect(w * 0.5 - 3, 0, 6, h);
   ctx.fillRect(0, h * 0.48 - 3, w, 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeClayRoofTileTexture(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(88421);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#3b201b';
+  ctx.fillRect(0, 0, size, size);
+
+  const rows = 10;
+  const cols = 8;
+  const rh = size / rows;
+  const cw = size / cols;
+
+  for (let r = 0; r < rows; r += 1) {
+    const offset = r % 2 === 0 ? 0 : cw * 0.5;
+    for (let c = -1; c <= cols; c += 1) {
+      const x = c * cw + offset;
+      const y = r * rh;
+      const v = 0.8 + rand() * 0.4;
+      const cr = Math.round(108 * v);
+      const cg = Math.round(52 * v);
+      const cb = Math.round(40 * v);
+      const g = ctx.createLinearGradient(x, y, x + cw, y);
+      g.addColorStop(0, `rgb(${Math.round(cr * 0.65)},${Math.round(cg * 0.65)},${Math.round(cb * 0.65)})`);
+      g.addColorStop(0.5, `rgb(${Math.min(255, Math.round(cr * 1.15))},${Math.round(cg * 1.05)},${Math.round(cb * 1.0)})`);
+      g.addColorStop(1, `rgb(${Math.round(cr * 0.6)},${Math.round(cg * 0.6)},${Math.round(cb * 0.6)})`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.roundRect(x + 1, y + 1, cw - 2, rh - 1, [3, 3, 6, 6]);
+      ctx.fill();
+
+      // Subtle coastal damp moss/salt shadow along bottom overlap
+      if (rand() > 0.58) {
+        ctx.fillStyle = 'rgba(26, 40, 32, 0.24)';
+        ctx.fillRect(x + 2, y + rh - 5, cw - 4, 4);
+      }
+    }
+  }
+
+  return configureTexture(new THREE.CanvasTexture(canvas), true, anisotropy, 3, 2);
+}
+
+function makeRainGlassTexture(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const rand = seededRandom(55913);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle misted condensation around edges
+  const edge = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.22, size * 0.5, size * 0.5, size * 0.68);
+  edge.addColorStop(0, 'rgba(180, 210, 228, 0.0)');
+  edge.addColorStop(1, 'rgba(170, 204, 224, 0.34)');
+  ctx.fillStyle = edge;
+  ctx.fillRect(0, 0, size, size);
+
+  // Vertical curved rain streaks & beads
+  for (let i = 0; i < 42; i += 1) {
+    const sx = 6 + rand() * (size - 12);
+    const sy = rand() * size * 0.7;
+    const len = 24 + rand() * 90;
+    const drift = (rand() - 0.5) * 10;
+    ctx.strokeStyle = `rgba(215, 236, 250, ${0.18 + rand() * 0.25})`;
+    ctx.lineWidth = 1 + rand() * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.quadraticCurveTo(sx + drift * 0.5, sy + len * 0.5, sx + drift, sy + len);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(235, 246, 255, 0.42)';
+    ctx.beginPath();
+    ctx.arc(sx + drift, sy + len, 1.4 + rand() * 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = 0; i < 55; i += 1) {
+    const dx = 6 + rand() * (size - 12);
+    const dy = 6 + rand() * (size - 12);
+    ctx.fillStyle = `rgba(220, 238, 250, ${0.14 + rand() * 0.26})`;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 1 + rand() * 2.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

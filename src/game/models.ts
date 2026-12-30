@@ -16,6 +16,11 @@ export interface ExplorerRig {
   lanternCoreMat: THREE.MeshStandardMaterial;
   lanternWorldPos: THREE.Vector3;
   lanternAnchor: THREE.Object3D;
+  lanternGroup: THREE.Group;
+  pocketLanternMount: THREE.Object3D;
+  rightHandItemMount: THREE.Object3D;
+  heldNotebookGroup: THREE.Group;
+  leftHandNotebookGroup: THREE.Group | null;
 }
 
 export interface GeneratorRig {
@@ -177,9 +182,10 @@ export function createExplorerCharacter(
     metalness: 0.0,
   });
   const brassMat = new THREE.MeshStandardMaterial({
-    color: '#be9145',
-    roughness: 0.26,
+    color: '#cf9e4b',
+    roughness: 0.24,
     metalness: 0.88,
+    envMapIntensity: 1.45,
   });
   const darkMetalMat = new THREE.MeshStandardMaterial({
     color: '#262f36',
@@ -593,8 +599,9 @@ export function createExplorerCharacter(
   leftHand.position.set(isFemale ? -0.035 : -0.035, isFemale ? -0.47 : -0.51, -0.02);
   leftArm.add(leftHand);
 
+  let leftHandNotebookGroup: THREE.Group | null = null;
   if (!isFemale) {
-    // Male naturally carries his weathered field notebook in his left hand
+    // Male naturally carries his weathered field notebook in his left hand when not holding it in his right
     const handBook = new THREE.Group();
     handBook.position.set(-0.045, -0.53, -0.06);
     handBook.rotation.set(0.32, 0.25, 0.14);
@@ -612,28 +619,58 @@ export function createExplorerCharacter(
     handBook.add(strap);
 
     leftArm.add(handBook);
+    leftHandNotebookGroup = handBook;
   }
   bodyGroup.add(leftArm);
 
-  // Right arm holding the weathered brass Anı Feneri (Memory Lantern)
+  // Right arm relaxes naturally when hands are empty, and raises smoothly when holding a temporary item
   const rightArm = new THREE.Group();
   rightArm.position.set(armOffsetX, shoulderY - 0.03, 0);
 
   const rightSleeve = new THREE.Mesh(
-    new THREE.CylinderGeometry(isFemale ? 0.058 : 0.072, isFemale ? 0.05 : 0.062, isFemale ? 0.46 : 0.5, 10),
+    new THREE.CylinderGeometry(isFemale ? 0.058 : 0.072, isFemale ? 0.05 : 0.062, isFemale ? 0.48 : 0.52, 10),
     outerMat,
   );
-  rightSleeve.position.set(0.02, -0.18, -0.14);
-  rightSleeve.rotation.x = isFemale ? 0.72 : 0.62;
+  rightSleeve.position.set(isFemale ? 0.015 : 0.018, isFemale ? -0.23 : -0.25, -0.02);
+  rightSleeve.rotation.z = isFemale ? -0.08 : -0.06;
+  rightSleeve.rotation.x = 0.12;
   rightSleeve.castShadow = true;
   rightArm.add(rightSleeve);
 
   const rightHand = new THREE.Mesh(new THREE.SphereGeometry(isFemale ? 0.042 : 0.048, 10, 8), skinMat);
-  rightHand.position.set(0.035, -0.32, -0.29);
+  rightHand.position.set(0.035, isFemale ? -0.47 : -0.51, -0.06);
   rightArm.add(rightHand);
 
+  // Pocket/hip mount for stowed Anı Feneri (clears female wool coat hem & male belt cleanly)
+  const pocketLanternMount = new THREE.Object3D();
+  pocketLanternMount.position.set(isFemale ? 0.305 : 0.31, isFemale ? 0.97 : 0.95, -0.03);
+  pocketLanternMount.rotation.set(0.08, -0.25, -0.14);
+  bodyGroup.add(pocketLanternMount);
+
+  // Reusable single-item mount at the explorer's right hand for temporary holds
+  const rightHandItemMount = new THREE.Object3D();
+  rightHandItemMount.position.set(0.04, isFemale ? -0.54 : -0.58, -0.10);
+  rightArm.add(rightHandItemMount);
+
+  // Compact reusable notebook mesh shown only while player temporarily holds Gözlem Defteri
+  const heldNotebookGroup = new THREE.Group();
+  heldNotebookGroup.visible = false;
+  heldNotebookGroup.position.set(0, 0.04, -0.06);
+  heldNotebookGroup.rotation.set(0.32, -0.2, -0.08);
+  const heldCover = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.175, 0.13), notebookCoverMat);
+  heldCover.castShadow = true;
+  heldNotebookGroup.add(heldCover);
+  const heldPages = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.165, 0.118), paperMat);
+  heldPages.position.x = -0.008;
+  heldNotebookGroup.add(heldPages);
+  const heldStrap = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.016, 0.134), brassMat);
+  heldStrap.position.y = -0.02;
+  heldNotebookGroup.add(heldStrap);
+  rightHandItemMount.add(heldNotebookGroup);
+
   const lanternGroup = new THREE.Group();
-  lanternGroup.position.set(0.04, isFemale ? -0.45 : -0.47, -0.32);
+  lanternGroup.position.set(0, 0, 0);
+  lanternGroup.scale.setScalar(0.68);
 
   const handle = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.013, 8, 14, Math.PI), brassMat);
   handle.position.y = 0.145;
@@ -658,7 +695,7 @@ export function createExplorerCharacter(
   const lanternCoreMat = new THREE.MeshStandardMaterial({
     color: '#ffe4a3',
     emissive: '#f59e0b',
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 0.04,
     roughness: 0.2,
     metalness: 0.05,
   });
@@ -670,12 +707,13 @@ export function createExplorerCharacter(
   lanternAnchor.position.set(0, 0, 0);
   lanternGroup.add(lanternAnchor);
 
-  const lanternLight = new THREE.PointLight('#fbbf24', 18, 14.5, 1.55);
+  const lanternLight = new THREE.PointLight('#ffc078', 0, 0.1, 1.55);
   lanternLight.position.set(0, 0.05, -0.1);
   lanternLight.castShadow = false;
   lanternGroup.add(lanternLight);
 
-  rightArm.add(lanternGroup);
+  // Initially stowed in the player's Cep (pocket/hip mount), NOT permanently in the hand
+  pocketLanternMount.add(lanternGroup);
   bodyGroup.add(rightArm);
 
   return {
@@ -692,6 +730,11 @@ export function createExplorerCharacter(
     lanternCoreMat,
     lanternWorldPos: new THREE.Vector3(),
     lanternAnchor,
+    lanternGroup,
+    pocketLanternMount,
+    rightHandItemMount,
+    heldNotebookGroup,
+    leftHandNotebookGroup,
   };
 }
 
@@ -3710,6 +3753,376 @@ export function createLighthouse(textures: ProceduralTexturePack): LighthouseRig
     lanternCoreMat,
   };
 }
+
+export interface DormantLanternRig {
+  root: THREE.Group;
+  coreMat: THREE.MeshStandardMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  light: THREE.PointLight;
+}
+
+/**
+ * Weathered brass Anı Feneri resting dormant near the shore wreckage during the opening.
+ * Gently warms and pulses when the player approaches before being picked up.
+ */
+export function createDormantGroundLantern(textures: ProceduralTexturePack): DormantLanternRig {
+  const root = new THREE.Group();
+  root.name = 'opening_dormant_lantern';
+
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.1, 1.1),
+    new THREE.MeshBasicMaterial({
+      map: textures.contactShadow,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.65,
+    }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.025;
+  root.add(shadow);
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    // Salt-bleached cool matte driftwood creates strong value/temperature & roughness contrast under brass
+    color: '#6a675f',
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: '#d4a654',
+    roughness: 0.24,
+    metalness: 0.88,
+    envMapIntensity: 1.65,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#1c242b',
+    roughness: 0.56,
+    metalness: 0.72,
+  });
+
+  // Small wet wreckage plank beneath the resting lantern
+  const plank = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.07, 0.36), woodMat);
+  plank.position.set(-0.08, 0.035, 0.04);
+  plank.rotation.y = 0.28;
+  plank.receiveShadow = true;
+  root.add(plank);
+
+  const lantern = new THREE.Group();
+  lantern.position.set(0, 0.22, 0);
+  lantern.rotation.z = 0.16;
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.065, 6), brassMat);
+  base.position.y = -0.14;
+  lantern.add(base);
+
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.155, 0.1, 6), brassMat);
+  cap.position.y = 0.13;
+  lantern.add(cap);
+
+  const handle = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.015, 8, 14, Math.PI), brassMat);
+  handle.position.y = 0.18;
+  handle.rotation.x = 0.45;
+  lantern.add(handle);
+
+  for (let i = 0; i < 4; i += 1) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.25, 6), ironMat);
+    rib.position.set(Math.cos(a) * 0.118, 0, Math.sin(a) * 0.118);
+    lantern.add(rib);
+  }
+
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: '#e8d4a2',
+    emissive: '#f5a524',
+    emissiveIntensity: 0.08,
+    roughness: 0.16,
+    metalness: 0.08,
+    envMapIntensity: 1.4,
+  });
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.096, 0.096, 0.22, 10), coreMat);
+  lantern.add(core);
+  root.add(lantern);
+
+  const haloMat = new THREE.MeshBasicMaterial({
+    map: textures.lightPool,
+    color: '#e8a948',
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.75), haloMat);
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.y = 0.036;
+  root.add(halo);
+
+  // Tight localized grazing rim light so brass bevels & plank separate naturally from dark cobbles
+  // without creating a distant glowing beacon
+  const light = new THREE.PointLight('#f5cfa0', 0.72, 3.8, 1.9);
+  light.position.set(-0.22, 0.56, 0.24);
+  light.castShadow = false;
+  root.add(light);
+
+  return { root, coreMat, haloMat, light };
+}
+
+export interface MelahatSafeHavenRig {
+  root: THREE.Group;
+  stoveEmberMat: THREE.MeshStandardMaterial;
+  stoveLight: THREE.PointLight;
+  porchBulbMat: THREE.MeshStandardMaterial;
+  porchLight: THREE.PointLight;
+  porchPoolMat: THREE.MeshBasicMaterial;
+  melahatBody: THREE.Group;
+}
+
+/**
+ * Adds the warm wood stove (soba), distant golden-amber exterior porch beacon,
+ * and Melahat's calm welcoming figure to house_south (the opening safe haven).
+ * Independent of the main street/house generator lighting sequence.
+ */
+export function createMelahatSafeHavenProps(
+  textures: ProceduralTexturePack,
+): MelahatSafeHavenRig {
+  const root = new THREE.Group();
+  root.name = 'melahat_safe_haven_props';
+
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: '#1e2428',
+    roughness: 0.56,
+    metalness: 0.72,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: '#b8893f',
+    roughness: 0.32,
+    metalness: 0.86,
+  });
+  const hearthPadMat = new THREE.MeshStandardMaterial({
+    color: '#3c4348',
+    roughness: 0.88,
+    metalness: 0.08,
+  });
+  const stoveEmberMat = new THREE.MeshStandardMaterial({
+    color: '#5a321a',
+    emissive: '#ff8a2b',
+    emissiveIntensity: 2.1,
+    roughness: 0.35,
+    metalness: 0.05,
+  });
+
+  // 1) Cast-iron coastal wood stove (soba) tucked inside house_south north-east corner (-12.05, 9.55)
+  const stove = new THREE.Group();
+  stove.position.set(-12.05, 0.06, 9.55);
+
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.06, 1.05), hearthPadMat);
+  pad.position.y = 0.03;
+  pad.receiveShadow = true;
+  stove.add(pad);
+
+  for (const [lx, lz] of [
+    [-0.3, -0.26],
+    [0.3, -0.26],
+    [-0.3, 0.26],
+    [0.3, 0.26],
+  ]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.2, 6), ironMat);
+    leg.position.set(lx, 0.16, lz);
+    stove.add(leg);
+  }
+
+  const firebox = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.58, 0.62), ironMat);
+  firebox.position.y = 0.54;
+  firebox.castShadow = true;
+  stove.add(firebox);
+
+  const topPlate = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.05, 0.68), ironMat);
+  topPlate.position.y = 0.85;
+  stove.add(topPlate);
+
+  // Small brass-rimmed firebox door & glowing amber ember slit facing doorway/room
+  const emberSlit = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.04), stoveEmberMat);
+  emberSlit.position.set(0, 0.52, 0.315);
+  stove.add(emberSlit);
+
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.04), brassMat);
+  handle.position.set(0.24, 0.54, 0.325);
+  stove.add(handle);
+
+  // Cast-iron flue pipe rising straight up
+  const flue = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 2.35, 10), ironMat);
+  flue.position.set(-0.14, 2.04, -0.14);
+  stove.add(flue);
+
+  // Copper kettle sitting warmly on top of the stove
+  const kettle = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), brassMat);
+  kettle.scale.set(1, 0.78, 1);
+  kettle.position.set(0.14, 0.98, 0.04);
+  stove.add(kettle);
+
+  const stoveLight = new THREE.PointLight('#ff9b42', 7.5, 9.5, 1.45);
+  stoveLight.position.set(0, 0.95, 0.55);
+  stoveLight.castShadow = false;
+  stove.add(stoveLight);
+
+  root.add(stove);
+
+  // 2) Blackout-authentic brass oil/gas porch lantern beneath the eaves over house_south doorway
+  const porchGroup = new THREE.Group();
+  porchGroup.position.set(-9.98, 2.38, 12.0);
+
+  const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.08), ironMat);
+  bracket.position.set(-0.18, 0.2, 0);
+  porchGroup.add(bracket);
+
+  const porchCap = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.14, 8), brassMat);
+  porchCap.position.set(0.02, 0.11, 0);
+  porchGroup.add(porchCap);
+
+  const porchBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.07, 10), ironMat);
+  porchBase.position.set(0.02, -0.14, 0);
+  porchGroup.add(porchBase);
+
+  const porchBulbMat = new THREE.MeshStandardMaterial({
+    color: '#ffe4ad',
+    emissive: '#ff9d2e',
+    emissiveIntensity: 1.9,
+    roughness: 0.22,
+    metalness: 0.05,
+  });
+  const porchBulb = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.092, 0.22, 10), porchBulbMat);
+  porchBulb.position.set(0.02, -0.01, 0);
+  porchGroup.add(porchBulb);
+
+  for (const ang of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.24, 0.018), ironMat);
+    bar.position.set(0.02 + Math.cos(ang) * 0.105, -0.01, Math.sin(ang) * 0.105);
+    porchGroup.add(bar);
+  }
+
+  const porchLight = new THREE.PointLight('#ffae4a', 14.0, 18.0, 1.35);
+  porchLight.position.set(0.55, -0.25, 0);
+  porchLight.castShadow = false;
+  porchGroup.add(porchLight);
+
+  root.add(porchGroup);
+
+  const porchPoolMat = new THREE.MeshBasicMaterial({
+    map: textures.lightPool,
+    color: '#ffae4a',
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const porchPool = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 5.4), porchPoolMat);
+  porchPool.rotation.x = -Math.PI / 2;
+  porchPool.position.set(-8.6, 0.04, 12.0);
+  root.add(porchPool);
+
+  // 3) Melahat's calm grounded silhouette near the stove inside house_south (-12.85, 10.35)
+  const melahatRoot = new THREE.Group();
+  melahatRoot.position.set(-12.85, 0.06, 10.35);
+  melahatRoot.rotation.y = 0.85; // facing gently toward the open east doorway
+
+  const mShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.15, 1.15),
+    new THREE.MeshBasicMaterial({
+      map: textures.contactShadow,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.56,
+    }),
+  );
+  mShadow.rotation.x = -Math.PI / 2;
+  mShadow.position.y = 0.015;
+  melahatRoot.add(mShadow);
+
+  const melahatBody = new THREE.Group();
+  melahatRoot.add(melahatBody);
+
+  const skirtMat = new THREE.MeshStandardMaterial({
+    color: '#283138',
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const cardiganMat = new THREE.MeshStandardMaterial({
+    color: '#5a4942',
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+  const shawlMat = new THREE.MeshStandardMaterial({
+    color: '#34585c', // Muted deep coastal teal shawl
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: '#d4b29c',
+    roughness: 0.74,
+    metalness: 0.0,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: '#5e5b59',
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  const bootMat = new THREE.MeshStandardMaterial({
+    color: '#261f1b',
+    roughness: 0.62,
+    metalness: 0.08,
+  });
+
+  for (const sx of [-0.09, 0.09]) {
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.21), bootMat);
+    shoe.position.set(sx, 0.04, 0.02);
+    melahatBody.add(shoe);
+  }
+
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.28, 0.84, 14), skirtMat);
+  skirt.position.y = 0.48;
+  skirt.castShadow = true;
+  melahatBody.add(skirt);
+
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 0.52, 14), cardiganMat);
+  torso.position.y = 1.12;
+  torso.castShadow = true;
+  melahatBody.add(torso);
+
+  const shawl = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.34, 14), shawlMat);
+  shawl.position.y = 1.24;
+  shawl.castShadow = true;
+  melahatBody.add(shawl);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 14), skinMat);
+  head.position.y = 1.54;
+  head.castShadow = true;
+  melahatBody.add(head);
+
+  const hairCrown = new THREE.Mesh(
+    new THREE.SphereGeometry(0.148, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.6),
+    hairMat,
+  );
+  hairCrown.position.set(0, 1.56, -0.01);
+  hairCrown.rotation.x = -0.25;
+  melahatBody.add(hairCrown);
+
+  const bun = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), hairMat);
+  bun.position.set(0, 1.54, -0.15);
+  melahatBody.add(bun);
+
+  root.add(melahatRoot);
+
+  return {
+    root,
+    stoveEmberMat,
+    stoveLight,
+    porchBulbMat,
+    porchLight,
+    porchPoolMat,
+    melahatBody,
+  };
+}
+
 
 
 

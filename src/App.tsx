@@ -18,7 +18,16 @@ import {
 import { createIdleElectricalReading } from './game/electricalMemoryAdapter';
 import { createEmptyFieldNotebookSnapshot } from './game/fieldNotebook';
 import { createInitialHumanMemorySnapshot } from './game/humanMemory';
-import { createEmptyLanternContextSnapshot } from './game/memoryLantern';
+import {
+  createEmptyInventorySnapshot,
+  InventoryItemId,
+  InventorySection,
+} from './game/inventory';
+import {
+  createEmptyLanternContextSnapshot,
+  createIdleAutoLanternModeSnapshot,
+} from './game/memoryLantern';
+import { createInactiveOpeningSnapshot } from './game/openingChapter';
 import { createInitialSpatialMemorySnapshot } from './game/spatialMemory';
 import {
   DEFAULT_CAMERA_PITCH,
@@ -58,7 +67,7 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   nearGenerator: false,
   canActivateGenerator: false,
   nearBarrier: false,
-  lanternOn: true,
+  lanternOn: false,
   lanternFocused: false,
   generatorStarted: false,
   lampLit: false,
@@ -83,6 +92,23 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   humanMemory: createInitialHumanMemorySnapshot(),
   electricalReading: createIdleElectricalReading(),
   lanternContext: createEmptyLanternContextSnapshot(),
+  autoLanternMode: createIdleAutoLanternModeSnapshot(),
+  opening: createInactiveOpeningSnapshot(false),
+  melahatHaven: {
+    inside: false,
+    floor: 0,
+    doorOpen: true,
+    nearDoor: false,
+    resting: false,
+    nearDivan: false,
+    nearMelahat: false,
+    dialogueOpen: false,
+    dialogueMode: 'opening',
+    dialogueLine: null,
+    dialogueStep: 0,
+    dialogueTotal: 3,
+  },
+  inventory: createEmptyInventorySnapshot(),
 };
 
 function makeFinishRequestId(): string {
@@ -309,6 +335,61 @@ export const App: React.FC = () => {
     engineRef.current?.cycleLanternContext(direction);
   }, []);
 
+  const handleSkipOpeningIntro = useCallback(() => {
+    engineRef.current?.skipOpeningIntro();
+  }, []);
+
+  const handlePickUpOpeningLantern = useCallback(() => {
+    engineRef.current?.pickUpOpeningLantern();
+  }, []);
+
+  const handleFinishOpeningChapter = useCallback(() => {
+    engineRef.current?.finishOpeningChapter();
+  }, []);
+
+  const handleToggleMelahatDoor = useCallback(() => {
+    engineRef.current?.toggleMelahatDoor();
+  }, []);
+
+  const handleToggleMelahatRest = useCallback(() => {
+    engineRef.current?.toggleMelahatRest();
+  }, []);
+
+  const handleOpenMelahatDialogue = useCallback(() => {
+    engineRef.current?.openMelahatDialogue();
+  }, []);
+
+  const handleAdvanceMelahatDialogue = useCallback(() => {
+    engineRef.current?.advanceMelahatDialogue();
+  }, []);
+
+  const handleCloseMelahatDialogue = useCallback(() => {
+    engineRef.current?.closeMelahatDialogue();
+  }, []);
+
+  const handleSetInventoryOpen = useCallback((open: boolean) => {
+    engineRef.current?.setInventoryOpen(open);
+  }, []);
+
+  const handleHoldInventoryItem = useCallback((itemId: InventoryItemId) => {
+    engineRef.current?.holdInventoryItem(itemId);
+  }, []);
+
+  const handleReleaseHeldItem = useCallback(() => {
+    engineRef.current?.releaseHeldItem();
+  }, []);
+
+  const handleMoveInventoryItem = useCallback(
+    (itemId: InventoryItemId, targetSection: InventorySection) => {
+      engineRef.current?.moveInventoryItem(itemId, targetSection);
+    },
+    [],
+  );
+
+  const handleClearInventoryNotice = useCallback(() => {
+    engineRef.current?.clearInventoryNotice();
+  }, []);
+
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#08131d]">
       <div ref={mountRef} className="h-full w-full" />
@@ -342,6 +423,19 @@ export const App: React.FC = () => {
         onCloseHumanDialogue={handleCloseHumanDialogue}
         onAskHumanAboutEvidence={handleAskHumanAboutEvidence}
         onCycleLanternContext={handleCycleLanternContext}
+        onSkipOpeningIntro={handleSkipOpeningIntro}
+        onPickUpOpeningLantern={handlePickUpOpeningLantern}
+        onFinishOpeningChapter={handleFinishOpeningChapter}
+        onToggleMelahatDoor={handleToggleMelahatDoor}
+        onToggleMelahatRest={handleToggleMelahatRest}
+        onOpenMelahatDialogue={handleOpenMelahatDialogue}
+        onAdvanceMelahatDialogue={handleAdvanceMelahatDialogue}
+        onCloseMelahatDialogue={handleCloseMelahatDialogue}
+        onSetInventoryOpen={handleSetInventoryOpen}
+        onHoldInventoryItem={handleHoldInventoryItem}
+        onReleaseHeldItem={handleReleaseHeldItem}
+        onMoveInventoryItem={handleMoveInventoryItem}
+        onClearInventoryNotice={handleClearInventoryNotice}
       />
     </main>
   );

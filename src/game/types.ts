@@ -2,8 +2,10 @@ import type { ElectricalReading } from './electricalMemoryAdapter';
 import type { FieldNotebookSnapshot } from './fieldNotebook';
 import type { GeneratorPuzzleSnapshotData } from './generatorPuzzle';
 import type { HumanMemorySnapshot } from './humanMemory';
-import type { LanternContextSnapshot } from './memoryLantern';
+import type { InventorySnapshot } from './inventory';
+import type { AutoLanternModeSnapshot, LanternContextSnapshot } from './memoryLantern';
 import type { NodePuzzleSnapshotData } from './nodePuzzles';
+import type { OpeningChapterSnapshot } from './openingChapter';
 import type { SpatialMemorySnapshot } from './spatialMemory';
 
 export type GamePhase = 'title' | 'playing' | 'powered' | 'completed';
@@ -80,6 +82,25 @@ export interface GameSnapshot {
   humanMemory: HumanMemorySnapshot;
   electricalReading: ElectricalReading;
   lanternContext: LanternContextSnapshot;
+  autoLanternMode: AutoLanternModeSnapshot;
+  opening: OpeningChapterSnapshot;
+  melahatHaven: MelahatHavenSnapshot;
+  inventory: InventorySnapshot;
+}
+
+export interface MelahatHavenSnapshot {
+  inside: boolean;
+  floor: 0 | 1;
+  doorOpen: boolean;
+  nearDoor: boolean;
+  resting: boolean;
+  nearDivan: boolean;
+  nearMelahat: boolean;
+  dialogueOpen: boolean;
+  dialogueMode: 'opening' | 'revisit';
+  dialogueLine: string | null;
+  dialogueStep: number;
+  dialogueTotal: number;
 }
 
 export interface MoveInput {

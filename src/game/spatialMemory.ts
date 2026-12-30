@@ -222,9 +222,15 @@ export class SpatialMemoryController {
     return this.activeAnchor !== null;
   }
 
-  public canTrigger(anchorId: string, distanceToLantern: number, lanternActive: number): boolean {
+  public canTrigger(
+    anchorId: string,
+    distanceToLantern: number,
+    lanternActive: number,
+    lineOfSightClear = true,
+  ): boolean {
     const def = ANCHOR_MAP.get(anchorId);
     if (!def) return false;
+    if (!lineOfSightClear) return false;
     if (!Number.isFinite(distanceToLantern) || distanceToLantern > def.detectRadius) return false;
     if (!Number.isFinite(lanternActive) || lanternActive <= 0.35) return false;
     return this.activeAnchor === null;
@@ -234,8 +240,9 @@ export class SpatialMemoryController {
     anchorId: string,
     distanceToLantern: number,
     lanternActive: number,
+    lineOfSightClear = true,
   ): { started: boolean; anchor: SpatialMemoryAnchorDef | null; firstTime: boolean } {
-    if (!this.canTrigger(anchorId, distanceToLantern, lanternActive)) {
+    if (!this.canTrigger(anchorId, distanceToLantern, lanternActive, lineOfSightClear)) {
       return { started: false, anchor: null, firstTime: false };
     }
     const anchor = ANCHOR_MAP.get(anchorId)!;
@@ -246,15 +253,21 @@ export class SpatialMemoryController {
     return { started: true, anchor, firstTime };
   }
 
+  public stopActiveEcho(): void {
+    this.activeAnchor = null;
+    this.activeElapsedSec = 0;
+  }
+
   public update(
     lanternX: number,
     lanternZ: number,
     lanternActive: number,
     deltaSec: number,
+    isAnchorVisible?: (anchorId: string, anchor: SpatialMemoryAnchorDef) => boolean,
   ): SpatialEchoFrame {
     const dt = Number.isFinite(deltaSec) && deltaSec > 0 ? Math.min(deltaSec, 0.05) : 0;
 
-    // 1) Nearest fixed anchor within detectRadius while lantern is active
+    // 1) Nearest fixed anchor within detectRadius (and unobstructed line of sight) while lantern is active
     let bestAnchor: SpatialMemoryAnchorDef | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
     const lanternLit = Number.isFinite(lanternActive) && lanternActive > 0.35;
@@ -262,6 +275,9 @@ export class SpatialMemoryController {
       for (const anchor of SPATIAL_MEMORY_ANCHORS) {
         const dist = Math.hypot(lanternX - anchor.x, lanternZ - anchor.z);
         if (dist <= anchor.detectRadius && dist < bestDist) {
+          if (isAnchorVisible && !isAnchorVisible(anchor.id, anchor)) {
+            continue;
+          }
           bestAnchor = anchor;
           bestDist = dist;
         }
@@ -272,18 +288,20 @@ export class SpatialMemoryController {
       ? Math.max(0, Math.min(1, (1 - bestDist / bestAnchor.detectRadius) * lanternActive))
       : 0;
 
-    // 2) Advance active echo deterministically; never locks player controls
+    // 2) Advance active echo deterministically; stop immediately if lantern is stowed/off
     let envelope = 0;
     if (this.activeAnchor) {
-      this.activeElapsedSec += dt;
-      const progress = this.activeElapsedSec / this.activeAnchor.echoDurationSec;
-      if (progress >= 1) {
-        this.activeAnchor = null;
-        this.activeElapsedSec = 0;
+      if (!Number.isFinite(lanternActive) || lanternActive <= 0.04) {
+        this.stopActiveEcho();
       } else {
-        // Gently dim if lantern turns off during the echo, without locking or discarding timer
-        const lanternScale = Math.max(0.18, Math.min(1, lanternActive));
-        envelope = evaluateSpatialEchoEnvelope(progress) * lanternScale;
+        this.activeElapsedSec += dt;
+        const progress = this.activeElapsedSec / this.activeAnchor.echoDurationSec;
+        if (progress >= 1) {
+          this.stopActiveEcho();
+        } else {
+          const lanternScale = Math.max(0, Math.min(1, lanternActive));
+          envelope = evaluateSpatialEchoEnvelope(progress) * lanternScale;
+        }
       }
     }
 
