@@ -3456,10 +3456,13 @@ export class CoastalStreetEngine {
       }
     }
 
-    // During opening chapter (`openingActive`), spatial memory anchors stay intentionally muted
-    // so the player experiences the memory-gap → lantern → shore-traces → safe-haven arc cleanly.
+    // Spatial echoes remain quiet until the player has found and actively drawn the Anı Feneri.
+    // Once the lantern is learned, nearby echoes can provide an optional first memory discovery
+    // without bypassing the required two physical shore traces in the opening controller.
     const spatialActiveLevel =
-      this.phase === 'playing' && !openingActive && activeLantern ? this.lanternActiveFloat : 0;
+      this.phase === 'playing' && (!openingActive || openingSnap.lanternFound) && activeLantern
+        ? this.lanternActiveFloat
+        : 0;
     if (spatialActiveLevel <= 0.04 && this.spatialMemory.isEchoActive()) {
       this.spatialMemory.stopActiveEcho();
     }
