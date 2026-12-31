@@ -146,6 +146,8 @@ export interface OpeningUpdateInput {
   insideMelahatHouse: boolean;
   nearMelahatPorch: boolean;
   observedShoreTraceIds: ReadonlySet<string>;
+  /** True only while the discovered Anı Feneri is held and actively illuminating the shore. */
+  lanternActive: boolean;
 }
 
 /**
@@ -429,17 +431,14 @@ export class OpeningChapterController {
       if (this.lanternFound) {
         this.stage = 'discover_traces';
         this.stageElapsed = 0;
-      } else if (input.insideMelahatHouse) {
-        this.lanternFound = true;
-        this.stage = 'safe_haven';
-        this.stageElapsed = 0;
       }
     } else if (this.stage === 'discover_traces') {
       this.memoryHazeIntensity = 0;
+      // Reaching the porch or entering the house must never silently skip the shore investigation.
+      // The two traces count only after the player has drawn and activated the lantern.
       if (
-        this.shoreTracesObserved >= OPENING_REQUIRED_TRACE_COUNT ||
-        input.nearMelahatPorch ||
-        input.insideMelahatHouse
+        input.lanternActive &&
+        this.shoreTracesObserved >= OPENING_REQUIRED_TRACE_COUNT
       ) {
         this.stage = input.insideMelahatHouse ? 'safe_haven' : 'follow_light';
         this.stageElapsed = 0;
@@ -526,7 +525,14 @@ export class OpeningChapterController {
       case 'find_lantern':
         return 'Enkazın yanında sönük bir pirinç fener duruyor.';
       case 'discover_traces':
-        return 'Islak taşlarda soluk izler beliriyor; ne anlama geldikleri belirsiz.';
+        if (!this.lanternFound) return 'Enkazın yanındaki Anı Feneri’ni bul.';
+        if (!this.canPickUpLantern && this.shoreTracesObserved === 0) {
+          return 'Anı Feneri Cep’te. Envanterden eline alıp ışığını yak; kıyıdaki izler belirginleşecek.';
+        }
+        if (this.shoreTracesObserved < OPENING_REQUIRED_TRACE_COUNT) {
+          return `Anı Feneri’nin ışığıyla kıyıdaki izleri incele (${this.shoreTracesObserved}/${OPENING_REQUIRED_TRACE_COUNT}).`;
+        }
+        return 'İzler birbirini takip ediyor. Sıcak ev ışığına giden patikayı izle.';
       case 'follow_light':
         return 'Patika yolun ucunda, soğuk geceden ayrı duran sıcak bir ev ışığı yanıyor.';
       case 'safe_haven':
