@@ -41,6 +41,7 @@ function advanceOpening(
     insideMelahatHouse?: boolean;
     nearMelahatPorch?: boolean;
     observedShoreTraceIds?: ReadonlySet<string>;
+    lanternActive?: boolean;
   } = {},
 ): void {
   const dt = 0.05;
@@ -53,6 +54,7 @@ function advanceOpening(
       insideMelahatHouse: options.insideMelahatHouse ?? false,
       nearMelahatPorch: options.nearMelahatPorch ?? false,
       observedShoreTraceIds: options.observedShoreTraceIds ?? new Set<string>(),
+      lanternActive: options.lanternActive ?? false,
     });
   }
 }
@@ -95,6 +97,7 @@ test('openingChapter_exactEightStagesAndCleanCompletion', () => {
   advanceOpening(c, 0.1, {
     playerPos: { x: -1.2, z: 9.0 },
     observedShoreTraceIds: seen,
+    lanternActive: true,
   });
   assert.equal(c.toSnapshot().stage, 'follow_light');
   assert.equal(c.toSnapshot().stageIndex, 7);
@@ -116,6 +119,36 @@ test('openingChapter_exactEightStagesAndCleanCompletion', () => {
   assert.equal(c.finishOpening(), true);
   assert.equal(c.isActive(), false);
   assert.equal(c.isCompleted(), true);
+});
+
+test('openingChapter_houseAndPorchCannotSkipLanternOrShoreInvestigation', () => {
+  const c = new OpeningChapterController();
+  c.startFresh();
+  c.skipIntroBeat();
+
+  // Entering the house before finding the lantern cannot mark it as found or finish the chapter.
+  advanceOpening(c, 0.1, { insideMelahatHouse: true });
+  assert.equal(c.toSnapshot().stage, 'memory_gap');
+  assert.equal(c.isLanternFound(), false);
+
+  // Reach the lantern and find it, but do not activate it or inspect the required traces.
+  assert.equal(c.pickUpLantern(OPENING_LANTERN_POS), true);
+  advanceOpening(c, 0.1, {
+    playerPos: OPENING_LANTERN_POS,
+    insideMelahatHouse: true,
+    nearMelahatPorch: true,
+    observedShoreTraceIds: new Set<string>(OPENING_TRACE_IDS.slice(0, OPENING_REQUIRED_TRACE_COUNT)),
+    lanternActive: false,
+  });
+  assert.equal(c.toSnapshot().stage, 'discover_traces');
+
+  // The required observations advance only when the held lantern is actively illuminating them.
+  advanceOpening(c, 0.1, {
+    playerPos: OPENING_LANTERN_POS,
+    observedShoreTraceIds: new Set<string>(OPENING_TRACE_IDS.slice(0, OPENING_REQUIRED_TRACE_COUNT)),
+    lanternActive: true,
+  });
+  assert.equal(c.toSnapshot().stage, 'follow_light');
 });
 
 test('openingChapter_zeroSurvivalMetersOrPenaltyFields', () => {
