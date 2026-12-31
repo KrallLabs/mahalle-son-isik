@@ -526,8 +526,8 @@ export class OpeningChapterController {
         return 'Enkazın yanında sönük bir pirinç fener duruyor.';
       case 'discover_traces':
         if (!this.lanternFound) return 'Enkazın yanındaki Anı Feneri’ni bul.';
-        if (!this.canPickUpLantern && this.shoreTracesObserved === 0) {
-          return 'Anı Feneri Cep’te. Envanterden eline alıp ışığını yak; kıyıdaki izler belirginleşecek.';
+        if (!this.lanternFound || this.shoreTracesObserved === 0) {
+          return 'Anı Feneri’ni eline al ve ışığını yak; kıyıdaki izler belirginleşecek.';
         }
         if (this.shoreTracesObserved < OPENING_REQUIRED_TRACE_COUNT) {
           return `Anı Feneri’nin ışığıyla kıyıdaki izleri incele (${this.shoreTracesObserved}/${OPENING_REQUIRED_TRACE_COUNT}).`;
