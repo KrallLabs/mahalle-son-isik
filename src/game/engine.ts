@@ -3071,6 +3071,7 @@ export class CoastalStreetEngine {
         insideMelahatHouse: inMelahatHouse,
         nearMelahatPorch,
         observedShoreTraceIds: this.observedShoreTraces,
+        lanternActive: this.lanternOn && this.inventory.getHeldItemId() === 'ani_feneri',
       });
     }
     const openingSnap = this.opening.toSnapshot();
