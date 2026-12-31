@@ -4,10 +4,14 @@ export class CoastalAudio {
   private seaGain: GainNode | null = null;
   private seaFilter: BiquadFilterNode | null = null;
   private rainGain: GainNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
   private hearthGain: GainNode | null = null;
   private crackleTimer: number | null = null;
   private stormLevel = 0.34;
   private seaLevel = 0.34;
+  private windGust = 1.0;
   private hearthLevel = 0;
   private generatorOsc: OscillatorNode | null = null;
   private generatorGain: GainNode | null = null;
@@ -55,8 +59,8 @@ export class CoastalAudio {
 
       const lfo = this.ctx.createOscillator();
       const lfoGain = this.ctx.createGain();
-      lfo.frequency.value = 0.14;
-      lfoGain.gain.value = 0.05;
+      lfo.frequency.value = 0.095;
+      lfoGain.gain.value = 0.04;
       lfo.connect(lfoGain);
 
       this.seaGain = this.ctx.createGain();
@@ -70,12 +74,19 @@ export class CoastalAudio {
       seaSource.start();
       lfo.start();
 
-      // Dedicated filtered rain & wind bed for the storm opening and outdoor atmosphere
-      const rainBufferSize = this.ctx.sampleRate * 2;
+      // Softened pink-ish rain bed (less harsh hiss on phone speakers than raw white noise)
+      const rainBufferSize = this.ctx.sampleRate * 3;
       const rainBuffer = this.ctx.createBuffer(1, rainBufferSize, this.ctx.sampleRate);
       const rainData = rainBuffer.getChannelData(0);
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
       for (let i = 0; i < rainBufferSize; i++) {
-        rainData[i] = (Math.random() * 2 - 1) * 0.45;
+        const white = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + white * 0.029;
+        b1 = 0.985 * b1 + white * 0.032;
+        b2 = 0.950 * b2 + white * 0.048;
+        rainData[i] = (b0 + b1 + b2 + white * 0.14) * 1.15;
       }
       const rainSource = this.ctx.createBufferSource();
       rainSource.buffer = rainBuffer;
@@ -83,8 +94,9 @@ export class CoastalAudio {
 
       const rainFilter = this.ctx.createBiquadFilter();
       rainFilter.type = 'bandpass';
-      rainFilter.frequency.value = 1150;
-      rainFilter.Q.value = 0.7;
+      rainFilter.frequency.value = 1350;
+      rainFilter.Q.value = 0.62;
+      this.rainFilter = rainFilter;
 
       this.rainGain = this.ctx.createGain();
       this.rainGain.gain.value = 0.025;
@@ -92,6 +104,24 @@ export class CoastalAudio {
       rainFilter.connect(this.rainGain);
       this.rainGain.connect(this.masterGain);
       rainSource.start();
+
+      // Dedicated low howling coastal wind bed modulated smoothly by visual wind gusts
+      const windSource = this.ctx.createBufferSource();
+      windSource.buffer = noiseBuffer;
+      windSource.loop = true;
+
+      const windFilter = this.ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 340;
+      windFilter.Q.value = 1.45;
+      this.windFilter = windFilter;
+
+      this.windGain = this.ctx.createGain();
+      this.windGain.gain.value = 0.015;
+      windSource.connect(windFilter);
+      windFilter.connect(this.windGain);
+      this.windGain.connect(this.masterGain);
+      windSource.start();
 
       // Warm low stove hearth hum inside Melahat's safe haven
       const hearthOsc = this.ctx.createOscillator();
@@ -132,21 +162,37 @@ export class CoastalAudio {
     return this.muted;
   }
 
-  setAtmosphereMix(stormLevel: number, hearthLevel: number, seaLevelOverride?: number): void {
+  setAtmosphereMix(
+    stormLevel: number,
+    hearthLevel: number,
+    seaLevelOverride?: number,
+    windGustOverride?: number,
+  ): void {
     this.stormLevel = Math.min(1, Math.max(0, stormLevel));
     this.seaLevel = Math.min(1, Math.max(0, seaLevelOverride ?? stormLevel));
     this.hearthLevel = Math.min(1, Math.max(0, hearthLevel));
+    this.windGust = Math.min(2.6, Math.max(0.45, windGustOverride ?? 1.0));
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    const gustNorm = (this.windGust - 0.45) / 2.15;
     if (this.seaGain) {
-      this.seaGain.gain.setTargetAtTime(0.035 + this.seaLevel * 0.225, now, 0.24);
+      this.seaGain.gain.setTargetAtTime(0.032 + this.seaLevel * 0.215, now, 0.3);
     }
     if (this.seaFilter) {
       // Muffle distant sea roar naturally inland and inside Melahat's house
-      this.seaFilter.frequency.setTargetAtTime(165 + this.seaLevel * 445, now, 0.26);
+      this.seaFilter.frequency.setTargetAtTime(155 + this.seaLevel * 410 + gustNorm * 45, now, 0.32);
     }
     if (this.rainGain) {
-      this.rainGain.gain.setTargetAtTime(this.stormLevel * 0.095, now, 0.22);
+      this.rainGain.gain.setTargetAtTime(this.stormLevel * 0.088, now, 0.28);
+    }
+    if (this.rainFilter) {
+      this.rainFilter.frequency.setTargetAtTime(1180 + this.stormLevel * 380, now, 0.32);
+    }
+    if (this.windGain) {
+      this.windGain.gain.setTargetAtTime(this.stormLevel * (0.042 + gustNorm * 0.058), now, 0.36);
+    }
+    if (this.windFilter) {
+      this.windFilter.frequency.setTargetAtTime(240 + gustNorm * 280, now, 0.4);
     }
     if (this.hearthGain) {
       this.hearthGain.gain.setTargetAtTime(this.hearthLevel * 0.055, now, 0.3);

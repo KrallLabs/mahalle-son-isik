@@ -28,6 +28,8 @@ export interface OpeningZoneManifestEntry {
 
 export const OPENING_STORM_BOAT_BASE: Point2D = { x: 24.0, z: 8.0 };
 export const OPENING_SHORE_CURB_X = 5.9;
+/** Shared coastal wind direction vector (blows west-southwest across street, leaves, rain, and spray). */
+export const COASTAL_WIND_DIR: Point2D = { x: -0.92, z: 0.39 };
 export const OPENING_COASTAL_PATH_START: Point2D = { x: -0.6, z: 11.8 };
 export const OPENING_COASTAL_PATH_END: Point2D = {
   x: MELAHAT_HOUSE_CENTER.x + MELAHAT_PORCH_STEPS_LOCAL.maxX,
@@ -86,10 +88,54 @@ export interface StormBoatPose {
   sinkProgress: number;
 }
 
+export interface MooredBoatPose {
+  y: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+}
+
+/**
+ * Shared 4-band non-orthogonal coastal wave height (meters) matching the sea vertex shader.
+ * Avoids repeating axis-aligned stripes while staying ultra-cheap for mobile devices.
+ */
+export function sampleCoastalWaveHeight(
+  worldX: number,
+  worldZ: number,
+  elapsedSec: number,
+  waveAmp: number,
+): number {
+  const w1 = Math.sin(worldX * 0.21 + worldZ * 0.09 + elapsedSec * 1.15) * 0.115;
+  const w2 = Math.cos(worldX * -0.14 + worldZ * 0.27 + elapsedSec * 0.88) * 0.092;
+  const w3 = Math.sin(worldX * 0.34 - worldZ * 0.29 + elapsedSec * 1.62) * 0.048;
+  const w4 = Math.cos(worldX * 0.52 + worldZ * 0.41 - elapsedSec * 2.05) * 0.024;
+  return (w1 + w2 + w3 + w4) * waveAmp;
+}
+
+/**
+ * Finite-difference wave slope (dh/dx, dh/dz) matching sampleCoastalWaveHeight for natural boat pitch/roll.
+ */
+export function sampleCoastalWaveSlope(
+  worldX: number,
+  worldZ: number,
+  elapsedSec: number,
+  waveAmp: number,
+): { dhdx: number; dhdz: number } {
+  const eps = 0.65;
+  const hPosX = sampleCoastalWaveHeight(worldX + eps, worldZ, elapsedSec, waveAmp);
+  const hNegX = sampleCoastalWaveHeight(worldX - eps, worldZ, elapsedSec, waveAmp);
+  const hPosZ = sampleCoastalWaveHeight(worldX, worldZ + eps, elapsedSec, waveAmp);
+  const hNegZ = sampleCoastalWaveHeight(worldX, worldZ - eps, elapsedSec, waveAmp);
+  return {
+    dhdx: (hPosX - hNegX) / (2 * eps),
+    dhdz: (hPosZ - hNegZ) / (2 * eps),
+  };
+}
+
 /**
  * Controlled deterministic sinking animation for the storm coastal boat (Stage 1).
- * Avoids heavy physics simulation while keeping believable pitch, stern-down flooding,
- * and roll swells before fading to black (never showing shore arrival).
+ * Coupled directly to the shared coastal wave field for believable heave, pitch,
+ * stern-down flooding, and gentle roll swells before fading to black.
  */
 export function evaluateStormBoatPose(progress01: number, elapsedSec: number): StormBoatPose {
   const p = Math.max(0, Math.min(1, progress01));
@@ -97,23 +143,57 @@ export function evaluateStormBoatPose(progress01: number, elapsedSec: number): S
   const sinkEase = p < 0.35 ? p * 0.14 : 0.049 + Math.pow((p - 0.35) / 0.65, 1.85) * 0.951;
   const clampedSink = Math.max(0, Math.min(1, sinkEase));
 
-  const waveScale = 1 - clampedSink * 0.45;
-  const heave =
-    (Math.sin(elapsedSec * 2.15) * 0.42 + Math.cos(elapsedSec * 3.35) * 0.18) * waveScale;
+  const waveScale = 1 - clampedSink * 0.48;
+  const x = OPENING_STORM_BOAT_BASE.x - p * 1.35 + Math.sin(elapsedSec * 0.78) * 0.24;
+  const z = OPENING_STORM_BOAT_BASE.z + Math.sin(elapsedSec * 1.05) * 0.42;
+  const stormWaveAmp = 2.65 * waveScale;
+  const waveHeave = sampleCoastalWaveHeight(x, z, elapsedSec, stormWaveAmp);
+  const slope = sampleCoastalWaveSlope(x, z, elapsedSec, stormWaveAmp);
 
   const sinkDrop = clampedSink * 1.85;
-  const sternTilt = clampedSink * 0.56; // Stern dips under swells
-  const sideList = clampedSink * 0.28 + Math.cos(elapsedSec * 1.9) * 0.26 * waveScale;
+  const sternTilt = clampedSink * 0.54; // Stern dips smoothly under swells
+  const pitchFromWave = Math.max(-0.22, Math.min(0.22, slope.dhdz * 0.62));
+  const rollFromWave = Math.max(-0.24, Math.min(0.24, -slope.dhdx * 0.58));
 
   return {
-    x: OPENING_STORM_BOAT_BASE.x - p * 1.35 + Math.sin(elapsedSec * 0.95) * 0.32,
-    y: -0.58 + heave - sinkDrop,
-    z: OPENING_STORM_BOAT_BASE.z + Math.sin(elapsedSec * 1.25) * 0.58,
-    rotX: Math.sin(elapsedSec * 2.35 + 0.6) * 0.21 * waveScale + sternTilt,
-    rotY: Math.PI * 0.25 + Math.sin(elapsedSec * 0.78) * 0.14 + clampedSink * 0.16,
-    rotZ: sideList,
+    x,
+    y: -0.62 + waveHeave - sinkDrop,
+    z,
+    rotX: pitchFromWave + sternTilt,
+    rotY: Math.PI * 0.25 + Math.sin(elapsedSec * 0.68) * 0.09 + clampedSink * 0.14,
+    rotZ: clampedSink * 0.26 + rollFromWave,
     waterFill: Math.min(1, 0.18 + p * 0.85),
     sinkProgress: clampedSink,
+  };
+}
+
+/**
+ * Calm, non-mechanical bob/pitch/roll for moored fishing boats flanking the pier.
+ * Driven by the same coastal wave field with subtle out-of-phase sway.
+ */
+export function evaluateMooredBoatPose(
+  baseX: number,
+  baseZ: number,
+  baseY: number,
+  baseYaw: number,
+  phase: number,
+  elapsedSec: number,
+  waveAmp: number,
+): MooredBoatPose {
+  const safeAmp = Math.max(0.5, Math.min(3.2, waveAmp));
+  const h = sampleCoastalWaveHeight(baseX, baseZ, elapsedSec + phase * 0.35, safeAmp * 0.55);
+  const slope = sampleCoastalWaveSlope(baseX, baseZ, elapsedSec + phase * 0.35, safeAmp * 0.45);
+  const cosY = Math.cos(baseYaw);
+  const sinY = Math.sin(baseYaw);
+  // Rotate world wave slope into local hull axes so pitch/roll match boat heading
+  const localRoll = -(slope.dhdx * cosY - slope.dhdz * sinY);
+  const localPitch = slope.dhdx * sinY + slope.dhdz * cosY;
+
+  return {
+    y: baseY + h,
+    rotX: Math.max(-0.14, Math.min(0.14, localPitch * 0.42)),
+    rotY: baseYaw + Math.sin(elapsedSec * 0.46 + phase) * 0.025,
+    rotZ: Math.max(-0.16, Math.min(0.16, localRoll * 0.48)),
   };
 }
 
@@ -126,6 +206,30 @@ export function getStormWaveScale(isStormBeat: boolean, isAwakeningBeat: boolean
 export function getStormFoamOpacity(isStormBeat: boolean, lightningFlash: number): number {
   const base = isStormBeat ? 0.58 : 0.24;
   return Math.min(0.88, base + Math.max(0, Math.min(1, lightningFlash)) * 0.28);
+}
+
+export function getFogDensityForStage(
+  isStormBeat: boolean,
+  isAwakeningBeat: boolean,
+  openingActive: boolean,
+): number {
+  if (isStormBeat) return 0.0285;
+  if (isAwakeningBeat) return 0.026;
+  if (openingActive) return 0.0245;
+  return 0.0225;
+}
+
+export function getRainIntensityForStage(
+  isStormBeat: boolean,
+  isAwakeningBeat: boolean,
+  openingActive: boolean,
+  insideBuilding: boolean,
+): number {
+  if (insideBuilding) return 0;
+  if (isStormBeat) return 1.0;
+  if (isAwakeningBeat) return 0.62;
+  if (openingActive) return 0.45;
+  return 0.18;
 }
 
 export interface CoastalPathAudioMix {

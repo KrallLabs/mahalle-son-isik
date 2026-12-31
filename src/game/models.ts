@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { ProceduralTexturePack } from './textures';
 import { CharacterGender } from './types';
+import { LIGHTHOUSE_CAUSEWAY_BOLLARD_OFFSETS, PIER_DECK_BOLLARD_POSITIONS } from './worldLayout';
+
+export interface BuildingWallGroups {
+  north: THREE.Group;
+  south: THREE.Group;
+  east: THREE.Group;
+  west: THREE.Group;
+}
 
 export interface ExplorerRig {
   root: THREE.Group;
@@ -54,6 +62,7 @@ export interface WindowSilhouetteMover {
 export interface CoastalHouseRig {
   root: THREE.Group;
   roofGroup: THREE.Group;
+  walls?: BuildingWallGroups;
   winMat: THREE.MeshStandardMaterial;
   windowMats: THREE.MeshStandardMaterial[];
   silhouetteMovers: WindowSilhouetteMover[];
@@ -66,6 +75,7 @@ export interface CoastalHouseRig {
 export interface LighthouseRig {
   root: THREE.Group;
   roofGroup: THREE.Group;
+  walls: BuildingWallGroups;
   beaconPivot: THREE.Group;
   beaconLight: THREE.PointLight;
   interiorLight: THREE.PointLight;
@@ -753,7 +763,7 @@ function buildEnterableHouseShell(
   roofOverhang: number,
   roofPeakH: number,
   accentRugHex: string,
-): { roofGroup: THREE.Group; interiorLight: THREE.PointLight } {
+): { roofGroup: THREE.Group; interiorLight: THREE.PointLight; walls: BuildingWallGroups } {
   const wallT = 0.34;
   const doorWidth = 1.72;
   const doorHeight = 2.38;
@@ -784,18 +794,26 @@ function buildEnterableHouseShell(
   foundationRim.receiveShadow = true;
   group.add(foundationRim);
 
+  const walls: BuildingWallGroups = {
+    north: new THREE.Group(),
+    south: new THREE.Group(),
+    east: new THREE.Group(),
+    west: new THREE.Group(),
+  };
+  group.add(walls.north, walls.south, walls.east, walls.west);
+
   // North, South, West solid walls
   const northWall = new THREE.Mesh(new THREE.BoxGeometry(width, height, wallT), wallMat);
   northWall.position.set(0, wallCenterY, -depth * 0.5 + wallT * 0.5);
   northWall.castShadow = true;
   northWall.receiveShadow = true;
-  group.add(northWall);
+  walls.north.add(northWall);
 
   const southWall = new THREE.Mesh(new THREE.BoxGeometry(width, height, wallT), wallMat);
   southWall.position.set(0, wallCenterY, depth * 0.5 - wallT * 0.5);
   southWall.castShadow = true;
   southWall.receiveShadow = true;
-  group.add(southWall);
+  walls.south.add(southWall);
 
   const westWall = new THREE.Mesh(
     new THREE.BoxGeometry(wallT, height, depth - wallT * 2),
@@ -804,7 +822,7 @@ function buildEnterableHouseShell(
   westWall.position.set(-width * 0.5 + wallT * 0.5, wallCenterY, 0);
   westWall.castShadow = true;
   westWall.receiveShadow = true;
-  group.add(westWall);
+  walls.west.add(westWall);
 
   // East wall split around the open doorway + lintel beam above doorway
   const eastNorth = new THREE.Mesh(
@@ -814,7 +832,7 @@ function buildEnterableHouseShell(
   eastNorth.position.set(width * 0.5 - wallT * 0.5, wallCenterY, -depth * 0.5 + sideW * 0.5);
   eastNorth.castShadow = true;
   eastNorth.receiveShadow = true;
-  group.add(eastNorth);
+  walls.east.add(eastNorth);
 
   const eastSouth = new THREE.Mesh(
     new THREE.BoxGeometry(wallT, height, sideW),
@@ -823,7 +841,7 @@ function buildEnterableHouseShell(
   eastSouth.position.set(width * 0.5 - wallT * 0.5, wallCenterY, depth * 0.5 - sideW * 0.5);
   eastSouth.castShadow = true;
   eastSouth.receiveShadow = true;
-  group.add(eastSouth);
+  walls.east.add(eastSouth);
 
   const transomH = Math.max(0.4, height - doorHeight);
   const transom = new THREE.Mesh(
@@ -832,22 +850,22 @@ function buildEnterableHouseShell(
   );
   transom.position.set(width * 0.5 - wallT * 0.5, baseY + doorHeight + transomH * 0.5, 0);
   transom.castShadow = true;
-  group.add(transom);
+  walls.east.add(transom);
 
   // Door frame jambs + open inward wooden door resting beside the north jamb
   for (const side of [-1, 1]) {
     const jamb = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.08, doorHeight + 0.06, 0.14), woodMat);
     jamb.position.set(width * 0.5 - wallT * 0.5, doorHeight * 0.5, side * (doorWidth * 0.5));
-    group.add(jamb);
+    walls.east.add(jamb);
   }
   const lintel = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.1, 0.16, doorWidth + 0.28), woodMat);
   lintel.position.set(width * 0.5 - wallT * 0.5, doorHeight + 0.08, 0);
-  group.add(lintel);
+  walls.east.add(lintel);
 
   const openDoor = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.22, 1.05), doorMat);
   openDoor.position.set(width * 0.5 - 0.85, 1.13, -doorWidth * 0.5 - 0.02);
   openDoor.rotation.y = Math.PI * 0.44;
-  group.add(openDoor);
+  walls.east.add(openDoor);
 
   // Cozy grounded coastal interior furnishings (tucked toward walls so center stays spacious)
   const rugMat = new THREE.MeshStandardMaterial({
@@ -942,7 +960,7 @@ function buildEnterableHouseShell(
 
   group.add(roofGroup);
 
-  return { roofGroup, interiorLight };
+  return { roofGroup, interiorLight, walls };
 }
 
 export function createCoastalHouse(
@@ -985,7 +1003,7 @@ export function createCoastalHouse(
     metalness: 0.08,
   });
 
-  const { roofGroup, interiorLight } = buildEnterableHouseShell(
+  const { roofGroup, interiorLight, walls } = buildEnterableHouseShell(
     group,
     width,
     depth,
@@ -1035,22 +1053,22 @@ export function createCoastalHouse(
 
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.32, 1.06), woodMat);
       frame.position.set(width * 0.5 + 0.03, wy, z);
-      group.add(frame);
+      walls.east.add(frame);
 
       const pane = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.08, 0.82), wMat);
       pane.position.set(width * 0.5 + 0.05, wy, z);
-      group.add(pane);
+      walls.east.add(pane);
 
       const sill = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 1.14), woodMat);
       sill.position.set(width * 0.5 + 0.06, wy - 0.62, z);
-      group.add(sill);
+      walls.east.add(sill);
 
       // Soft moving curtain/indoor shadow strip across the warm glass
       if (winIdx % 2 === 0) {
         const drape = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.96), silhouetteMat);
         drape.rotation.y = Math.PI / 2;
         drape.position.set(width * 0.5 + 0.145, wy, z);
-        group.add(drape);
+        walls.east.add(drape);
         silhouetteMovers.push({
           mesh: drape,
           baseX: width * 0.5 + 0.145,
@@ -1089,6 +1107,7 @@ export function createCoastalHouse(
   return {
     root: group,
     roofGroup,
+    walls,
     winMat: windowMats[0],
     windowMats,
     silhouetteMovers,
@@ -1918,6 +1937,7 @@ export function createPierBollard(): THREE.Group {
 export interface LockedHouseRig {
   root: THREE.Group;
   roofGroup: THREE.Group;
+  walls: BuildingWallGroups;
   interiorLight: THREE.PointLight;
   winMat: THREE.MeshStandardMaterial;
   windowMats: THREE.MeshStandardMaterial[];
@@ -1977,7 +1997,7 @@ export function createLockedHouse(
     metalness: 0.78,
   });
 
-  const { roofGroup, interiorLight } = buildEnterableHouseShell(
+  const { roofGroup, interiorLight, walls } = buildEnterableHouseShell(
     root,
     width,
     depth,
@@ -2004,12 +2024,12 @@ export function createLockedHouse(
   canopy.position.set(width * 0.5 + 0.3, 2.75, 0);
   canopy.rotation.z = -0.18;
   canopy.castShadow = true;
-  root.add(canopy);
+  walls.east.add(canopy);
 
   // Exterior porch lamp (Zone 2 primary light)
   const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.08), ironMat);
   bracket.position.set(width * 0.5 + 0.16, 2.38, 0.92);
-  root.add(bracket);
+  walls.east.add(bracket);
 
   const porchBulbMat = new THREE.MeshStandardMaterial({
     color: '#5a503f',
@@ -2020,7 +2040,7 @@ export function createLockedHouse(
   });
   const porchLampHead = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.24, 6), porchBulbMat);
   porchLampHead.position.set(width * 0.5 + 0.28, 2.24, 0.92);
-  root.add(porchLampHead);
+  walls.east.add(porchLampHead);
 
   const porchLight = new THREE.PointLight('#fbbf24', 0, 14, 1.45);
   porchLight.position.set(width * 0.5 + 0.85, 2.35, 0.92);
@@ -2058,7 +2078,7 @@ export function createLockedHouse(
   });
 
   let winIdx = 0;
-  const addWindow = (x: number, y: number, z: number, rotY: number) => {
+  const addWindow = (x: number, y: number, z: number, rotY: number, host: THREE.Group) => {
     const tex = windowTextures[winIdx % windowTextures.length];
     const wMat = new THREE.MeshStandardMaterial({
       map: tex,
@@ -2097,23 +2117,24 @@ export function createLockedHouse(
 
     wg.position.set(x, y, z);
     wg.rotation.y = rotY;
-    root.add(wg);
+    host.add(wg);
     winIdx += 1;
   };
 
   // Front (east)
-  addWindow(width * 0.5, 2.15, -1.9, 0);
-  addWindow(width * 0.5, 2.15, 1.9, 0);
+  addWindow(width * 0.5, 2.15, -1.9, 0, walls.east);
+  addWindow(width * 0.5, 2.15, 1.9, 0, walls.east);
   // Rear (west)
-  addWindow(-width * 0.5, 2.15, -1.6, Math.PI);
-  addWindow(-width * 0.5, 2.15, 1.6, Math.PI);
+  addWindow(-width * 0.5, 2.15, -1.6, Math.PI, walls.west);
+  addWindow(-width * 0.5, 2.15, 1.6, Math.PI, walls.west);
   // Side walls (north & south)
-  addWindow(0, 2.25, -depth * 0.5, Math.PI / 2);
-  addWindow(0, 2.25, depth * 0.5, -Math.PI / 2);
+  addWindow(0, 2.25, -depth * 0.5, Math.PI / 2, walls.north);
+  addWindow(0, 2.25, depth * 0.5, -Math.PI / 2, walls.south);
 
   return {
     root,
     roofGroup,
+    walls,
     interiorLight,
     winMat: windowMats[0],
     windowMats,
@@ -2215,10 +2236,10 @@ export function createPierStructure(textures: ProceduralTexturePack): THREE.Grou
     group.add(rail);
   }
 
-  // End safety bollards flanking transition to wider outer deck
-  for (const z of [-8.8, -5.6]) {
+  // End safety bollards flanking transition to wider outer deck (indices 0..1)
+  for (const pos of PIER_DECK_BOLLARD_POSITIONS.slice(0, 2)) {
     const bollard = createPierBollard();
-    bollard.position.set(22.4, 0, z);
+    bollard.position.set(pos.x, 0, pos.z);
     group.add(bollard);
   }
 
@@ -2281,9 +2302,10 @@ export function createPierStructure(textures: ProceduralTexturePack): THREE.Grou
   farEndRailSouth.position.set(32.25, 0.72, -3.85);
   group.add(farEndRailSouth);
 
-  for (const z of [-10.4, -4.0]) {
+  // Far-end outer pier bollards (indices 2..3)
+  for (const pos of PIER_DECK_BOLLARD_POSITIONS.slice(2)) {
     const farBollard = createPierBollard();
-    farBollard.position.set(31.6, 0, z);
+    farBollard.position.set(pos.x, 0, pos.z);
     group.add(farBollard);
   }
 
@@ -3488,12 +3510,7 @@ export function createLighthouse(textures: ProceduralTexturePack): LighthouseRig
     curb.castShadow = true;
     root.add(curb);
   }
-  for (const [bx, bz] of [
-    [-5.8, -1.52],
-    [-5.8, 1.52],
-    [-3.7, -1.52],
-    [-3.7, 1.52],
-  ]) {
+  for (const [bx, bz] of LIGHTHOUSE_CAUSEWAY_BOLLARD_OFFSETS) {
     const bollard = createPierBollard();
     bollard.scale.setScalar(0.84);
     bollard.position.set(bx, 0, bz);
@@ -3539,55 +3556,63 @@ export function createLighthouse(textures: ProceduralTexturePack): LighthouseRig
   interiorFloor.receiveShadow = true;
   root.add(interiorFloor);
 
+  const walls: BuildingWallGroups = {
+    north: new THREE.Group(),
+    south: new THREE.Group(),
+    east: new THREE.Group(),
+    west: new THREE.Group(),
+  };
+  root.add(walls.north, walls.south, walls.east, walls.west);
+
   // North, South, East solid walls
   const nWall = new THREE.Mesh(new THREE.BoxGeometry(r * 2, roomH, wallT), masonryWhiteMat);
   nWall.position.set(0, roomH * 0.5, -r + wallT * 0.5);
   nWall.castShadow = true;
   nWall.receiveShadow = true;
-  root.add(nWall);
+  walls.north.add(nWall);
 
   const sWall = new THREE.Mesh(new THREE.BoxGeometry(r * 2, roomH, wallT), masonryWhiteMat);
   sWall.position.set(0, roomH * 0.5, r - wallT * 0.5);
   sWall.castShadow = true;
   sWall.receiveShadow = true;
-  root.add(sWall);
+  walls.south.add(sWall);
 
   const eWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH, r * 2 - wallT * 2), masonryWhiteMat);
   eWall.position.set(r - wallT * 0.5, roomH * 0.5, 0);
   eWall.castShadow = true;
   eWall.receiveShadow = true;
-  root.add(eWall);
+  walls.east.add(eWall);
 
   // West entrance wall split around doorway facing causeway (-X)
   const wNorth = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH, sideZ), masonryWhiteMat);
   wNorth.position.set(-r + wallT * 0.5, roomH * 0.5, -r + sideZ * 0.5);
   wNorth.castShadow = true;
-  root.add(wNorth);
+  walls.west.add(wNorth);
 
   const wSouth = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH, sideZ), masonryWhiteMat);
   wSouth.position.set(-r + wallT * 0.5, roomH * 0.5, r - sideZ * 0.5);
   wSouth.castShadow = true;
-  root.add(wSouth);
+  walls.west.add(wSouth);
 
   const wTransom = new THREE.Mesh(new THREE.BoxGeometry(wallT, roomH - doorH, doorW), masonryWhiteMat);
   wTransom.position.set(-r + wallT * 0.5, doorH + (roomH - doorH) * 0.5, 0);
   wTransom.castShadow = true;
-  root.add(wTransom);
+  walls.west.add(wTransom);
 
   // Heavy painted door frame & open inward timber door
   for (const s of [-1, 1]) {
     const jamb = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.1, doorH + 0.08, 0.15), ironMat);
     jamb.position.set(-r + wallT * 0.5, doorH * 0.5, s * (doorW * 0.5));
-    root.add(jamb);
+    walls.west.add(jamb);
   }
   const doorLintel = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.12, 0.18, doorW + 0.34), ironMat);
   doorLintel.position.set(-r + wallT * 0.5, doorH + 0.09, 0);
-  root.add(doorLintel);
+  walls.west.add(doorLintel);
 
   const openDoor = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.24, 1.05), woodMat);
   openDoor.position.set(-r + 0.85, 1.14, -doorW * 0.5 - 0.03);
   openDoor.rotation.y = -Math.PI * 0.44;
-  root.add(openDoor);
+  walls.west.add(openDoor);
 
   // Interior watchroom furniture: logbook desk, stool, tucked spiral-stair pillar & brass lantern rack
   const desk = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.8, 1.55), woodMat);
@@ -3720,7 +3745,7 @@ export function createLighthouse(textures: ProceduralTexturePack): LighthouseRig
   const beamMat = new THREE.MeshBasicMaterial({
     color: '#f7c56a',
     transparent: true,
-    opacity: 0.11,
+    opacity: 0.088,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
@@ -3747,6 +3772,7 @@ export function createLighthouse(textures: ProceduralTexturePack): LighthouseRig
   return {
     root,
     roofGroup,
+    walls,
     beaconPivot,
     beaconLight,
     interiorLight,

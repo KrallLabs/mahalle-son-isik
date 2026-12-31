@@ -39,6 +39,8 @@ export interface ObstacleDef {
     | 'generator'
     | 'street_lamp'
     | 'pier_lamp'
+    | 'utility_pole'
+    | 'pier_bollard'
     | 'pier_crates'
     | 'storage_shed'
     | 'cable_spool'
@@ -175,6 +177,62 @@ export function evaluateInteriorHysteresis(
     z >= bounds.minZ + enterMargin &&
     z <= bounds.maxZ - enterMargin
   );
+}
+
+export interface BuildingWallVisibility {
+  north: boolean;
+  south: boolean;
+  east: boolean;
+  west: boolean;
+}
+
+/**
+ * Generalized exterior wall cutaway decision for every enterable building
+ * (locked house, Melahat's two-story house, north/west houses, and lighthouse).
+ * - Outside: all four walls stay visible.
+ * - Inside: any exterior wall lying between the player and the camera hides.
+ * - Corner view: viewing diagonally across a corner hides BOTH adjacent walls.
+ * - Angular hysteresis (`enterAxis` > `exitAxis`) prevents edge flicker.
+ */
+export function getBuildingWallCutawayVisibility(
+  insideBuilding: boolean,
+  playerPos: Point2D,
+  cameraPos: Point2D,
+  buildingBounds: InteriorBounds2D,
+  prev?: BuildingWallVisibility,
+): BuildingWallVisibility {
+  if (!insideBuilding) {
+    return { north: true, south: true, east: true, west: true };
+  }
+
+  const dx = cameraPos.x - playerPos.x;
+  const dz = cameraPos.z - playerPos.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) {
+    return prev ? { ...prev } : { north: true, south: true, east: true, west: true };
+  }
+
+  const dirX = dx / len;
+  const dirZ = dz / len;
+  const enterAxis = 0.34;
+  const exitAxis = 0.24;
+
+  const evalWall = (
+    wasVisible: boolean | undefined,
+    cameraOutsideSide: boolean,
+    axisComponent: number,
+  ): boolean => {
+    if (!cameraOutsideSide) return true;
+    const threshold = wasVisible === false ? exitAxis : enterAxis;
+    return axisComponent < threshold;
+  };
+
+  return {
+    north: evalWall(prev?.north, cameraPos.z < buildingBounds.minZ, -dirZ),
+    south: evalWall(prev?.south, cameraPos.z > buildingBounds.maxZ, dirZ),
+    west: evalWall(prev?.west, cameraPos.x < buildingBounds.minX, -dirX),
+    east: evalWall(prev?.east, cameraPos.x > buildingBounds.maxX, dirX),
+  };
 }
 
 export const LIGHTHOUSE_CENTER: Point2D = { x: 38.8, z: -7.2 };
@@ -332,6 +390,29 @@ export const SECONDARY_STREETLAMP_POSITIONS: Point2D[] = [
   { x: 4.55, z: -1.2 },
   { x: 4.55, z: 21.8 },
   { x: 4.55, z: -24.8 },
+];
+
+export const UTILITY_POLE_POSITIONS: readonly Point2D[] = [
+  { x: -5.45, z: 11.4 },
+  { x: -5.45, z: -1.2 },
+  { x: -5.45, z: -15.4 },
+];
+
+export const SHORELINE_BOLLARD_Z: readonly number[] = [23.2, 14.5, 8.6, -12.0, -18.0, -24.5];
+export const SHORELINE_BOLLARD_X = 5.45;
+
+export const LIGHTHOUSE_CAUSEWAY_BOLLARD_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [-5.8, -1.52],
+  [-5.8, 1.52],
+  [-3.7, -1.52],
+  [-3.7, 1.52],
+];
+
+export const PIER_DECK_BOLLARD_POSITIONS: ReadonlyArray<Point2D> = [
+  { x: 22.4, z: -8.8 },
+  { x: 22.4, z: -5.6 },
+  { x: 31.6, z: -10.4 },
+  { x: 31.6, z: -4.0 },
 ];
 
 export const PIER_LAMP_POSITIONS: Point2D[] = [
@@ -1016,6 +1097,40 @@ export const WORLD_OBSTACLES: ObstacleDef[] = [
     },
   },
   {
+    id: 'pier_lamp_start',
+    kind: 'pier_lamp',
+    x: PIER_LAMP_POSITIONS[0].x,
+    z: PIER_LAMP_POSITIONS[0].z,
+    width: 0.52,
+    depth: 0.52,
+    height: 4.1,
+    blocksCamera: false,
+    collider: {
+      minX: PIER_LAMP_POSITIONS[0].x - 0.26,
+      maxX: PIER_LAMP_POSITIONS[0].x + 0.26,
+      minZ: PIER_LAMP_POSITIONS[0].z - 0.26,
+      maxZ: PIER_LAMP_POSITIONS[0].z + 0.26,
+      label: 'pier_lamp_start',
+    },
+  },
+  {
+    id: 'pier_lamp_mid',
+    kind: 'pier_lamp',
+    x: PIER_LAMP_POSITIONS[1].x,
+    z: PIER_LAMP_POSITIONS[1].z,
+    width: 0.52,
+    depth: 0.52,
+    height: 4.1,
+    blocksCamera: false,
+    collider: {
+      minX: PIER_LAMP_POSITIONS[1].x - 0.26,
+      maxX: PIER_LAMP_POSITIONS[1].x + 0.26,
+      minZ: PIER_LAMP_POSITIONS[1].z - 0.26,
+      maxZ: PIER_LAMP_POSITIONS[1].z + 0.26,
+      label: 'pier_lamp_mid',
+    },
+  },
+  {
     id: 'pier_lamp_end',
     kind: 'pier_lamp',
     x: PIER_LAMP_POSITIONS[2].x,
@@ -1066,6 +1181,96 @@ export const WORLD_OBSTACLES: ObstacleDef[] = [
       label: 'pier_lamp_outer_s',
     },
   },
+  // Overhead utility poles (single source of truth shared with engine.ts buildUtilityLines)
+  ...UTILITY_POLE_POSITIONS.map((pos, idx): ObstacleDef => {
+    const id = idx === 0 ? 'utility_pole_south' : idx === 1 ? 'utility_pole_mid' : 'utility_pole_north';
+    const half = 0.18;
+    return {
+      id,
+      kind: 'utility_pole',
+      x: pos.x,
+      z: pos.z,
+      width: half * 2,
+      depth: half * 2,
+      height: 6.2,
+      blocksCamera: false,
+      collider: {
+        minX: pos.x - half,
+        maxX: pos.x + half,
+        minZ: pos.z - half,
+        maxZ: pos.z + half,
+        label: id,
+      },
+    };
+  }),
+  // Shoreline iron bollards (single source of truth shared with engine.ts buildNeighborhoodSurfaces)
+  ...SHORELINE_BOLLARD_Z.map((z, idx): ObstacleDef => {
+    const id = `shore_bollard_${idx}`;
+    const half = 0.24;
+    return {
+      id,
+      kind: 'pier_bollard',
+      x: SHORELINE_BOLLARD_X,
+      z,
+      width: half * 2,
+      depth: half * 2,
+      height: 0.72,
+      blocksCamera: false,
+      collider: {
+        minX: SHORELINE_BOLLARD_X - half,
+        maxX: SHORELINE_BOLLARD_X + half,
+        minZ: z - half,
+        maxZ: z + half,
+        label: id,
+      },
+    };
+  }),
+  // Lighthouse causeway bollards (single source of truth shared with models.ts createLighthouse)
+  ...LIGHTHOUSE_CAUSEWAY_BOLLARD_OFFSETS.map(([ox, oz], idx): ObstacleDef => {
+    const id = `lighthouse_bollard_${idx}`;
+    const x = LIGHTHOUSE_CENTER.x + ox;
+    const z = LIGHTHOUSE_CENTER.z + oz;
+    const half = 0.21;
+    return {
+      id,
+      kind: 'pier_bollard',
+      x,
+      z,
+      width: half * 2,
+      depth: half * 2,
+      height: 0.62,
+      blocksCamera: false,
+      collider: {
+        minX: x - half,
+        maxX: x + half,
+        minZ: z - half,
+        maxZ: z + half,
+        label: id,
+      },
+    };
+  }),
+  // Pier deck transition & far-end bollards (single source of truth shared with models.ts createPierStructure)
+  ...PIER_DECK_BOLLARD_POSITIONS.map((pos, idx): ObstacleDef => {
+    const id = `pier_deck_bollard_${idx}`;
+    const half = 0.24;
+    return {
+      id,
+      kind: 'pier_bollard',
+      x: pos.x,
+      z: pos.z,
+      width: half * 2,
+      depth: half * 2,
+      height: 0.72,
+      blocksCamera: false,
+      collider: {
+        minX: pos.x - half,
+        maxX: pos.x + half,
+        minZ: pos.z - half,
+        maxZ: pos.z + half,
+        label: id,
+      },
+    };
+  }),
 ];
 
 export const WORLD_COLLIDERS: AabbCollider[] = WORLD_OBSTACLES.map((o) => o.collider);

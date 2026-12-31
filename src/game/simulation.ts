@@ -5,7 +5,7 @@ export const PLAYER_RADIUS = 0.42;
 export const MOVE_SPEED = 4.4;
 export const MAX_FRAME_DELTA_SEC = 0.05;
 export const MAX_STEP_PER_FRAME = 0.35;
-export const MAX_COLLISION_SUBSTEP = 0.18;
+export const MAX_COLLISION_SUBSTEP = 0.12;
 
 export const LANTERN_REVEAL_RADIUS_NORMAL = 5.8;
 export const LANTERN_REVEAL_RADIUS_FOCUSED = 8.4;

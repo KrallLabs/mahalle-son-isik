@@ -364,9 +364,10 @@ export function getActiveCollidersForMelahatFloor(
   baseColliders: readonly AabbCollider[],
   floor: MelahatFloor,
   onStairs: boolean,
+  doorClosed = false,
 ): readonly AabbCollider[] {
   if (floor === 0 && !onStairs) {
-    return baseColliders;
+    return doorClosed ? [...baseColliders, MELAHAT_DOOR_COLLIDER] : baseColliders;
   }
   const filtered = baseColliders.filter((c) => {
     if (floor === 1 && c.label && GROUND_FURNITURE_ID_SET.has(c.label)) {
@@ -377,7 +378,11 @@ export function getActiveCollidersForMelahatFloor(
     }
     return true;
   });
-  return [...filtered, ...MELAHAT_UPPER_COLLIDERS];
+  const next = [...filtered, ...MELAHAT_UPPER_COLLIDERS];
+  if (doorClosed && floor === 0) {
+    next.push(MELAHAT_DOOR_COLLIDER);
+  }
+  return next;
 }
 
 /**
@@ -416,6 +421,29 @@ export function getMelahatDoorRotationY(openAmount: number): number {
   const t = Math.max(0, Math.min(1, openAmount));
   if (t === 0) return 0;
   return t * MELAHAT_DOOR_OPEN_ANGLE;
+}
+
+export const MELAHAT_DOOR_COLLIDER: AabbCollider = {
+  minX: MELAHAT_HOUSE_CENTER.x + MELAHAT_HOUSE_WIDTH * 0.5 - MELAHAT_WALL_T,
+  maxX: MELAHAT_HOUSE_CENTER.x + MELAHAT_HOUSE_WIDTH * 0.5,
+  minZ: MELAHAT_HOUSE_CENTER.z - MELAHAT_DOOR_WIDTH * 0.5,
+  maxZ: MELAHAT_HOUSE_CENTER.z + MELAHAT_DOOR_WIDTH * 0.5,
+  label: 'house_south_door_leaf',
+};
+
+export function isPlayerInMelahatDoorThreshold(
+  worldX: number,
+  worldZ: number,
+  radius = 0.42,
+  pad = 0.08,
+): boolean {
+  const margin = radius + pad;
+  return (
+    worldX + margin > MELAHAT_DOOR_COLLIDER.minX &&
+    worldX - margin < MELAHAT_DOOR_COLLIDER.maxX &&
+    worldZ + margin > MELAHAT_DOOR_COLLIDER.minZ &&
+    worldZ - margin < MELAHAT_DOOR_COLLIDER.maxZ
+  );
 }
 
 export function isNearMelahatDoor(worldX: number, worldZ: number, floor: MelahatFloor): boolean {

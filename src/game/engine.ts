@@ -7,17 +7,20 @@ import {
   getMelahatDoorRotationY,
   getMelahatElevationAt,
   getMelahatStairProgress,
-  getMelahatWallCutawayVisibility,
   isNearMelahatDivan,
   isNearMelahatDoor,
   isNearMelahatFigure,
   isOnMelahatStairs,
+  isPlayerInMelahatDoorThreshold,
   MELAHAT_DIVAN_SIT_LOCAL,
   MELAHAT_DIVAN_STAND_LOCAL,
+  MELAHAT_DOOR_COLLIDER,
+  MELAHAT_GROUND_Y,
   MELAHAT_HOUSE_CENTER,
   MELAHAT_OPENING_DIALOGUE_LINES,
   MELAHAT_REVISIT_LINES,
   MELAHAT_SECOND_FLOOR_Y,
+  MELAHAT_UPPER_COLLIDERS,
   MelahatFloor,
   shouldShowMelahatUpperFloor,
 } from './melahatHouse';
@@ -26,10 +29,16 @@ import {
   MelahatTwoStoryHouseRig,
 } from './melahatHouseModel';
 import {
+  COASTAL_WIND_DIR,
   computeCoastalPathAudio,
+  evaluateMooredBoatPose,
   evaluateStormBoatPose,
+  getFogDensityForStage,
+  getRainIntensityForStage,
   getStormFoamOpacity,
   getStormWaveScale,
+  OPENING_SHORE_CURB_X,
+  OPENING_STORM_BOAT_BASE,
 } from './openingEnvironment';
 import {
   createOpeningEnvironmentGroup,
@@ -173,10 +182,12 @@ import {
 import { createProceduralTextures, ProceduralTexturePack } from './textures';
 import { CharacterGender, GamePhase, GameSnapshot, MoveInput, RouteNodeStatus } from './types';
 import {
+  BuildingWallVisibility,
   CAMERA_BLOCKER_COLLIDERS,
   ENTERABLE_HOUSE_SPECS,
   evaluateInteriorHysteresis,
   GENERATOR_POS,
+  getBuildingWallCutawayVisibility,
   getEnterableHouseSpec,
   getZoneAt,
   HERO_STREETLAMP_POS,
@@ -188,6 +199,9 @@ import {
   resolveCameraObstruction,
   ROUTE_NODE_DEFS,
   SECONDARY_STREETLAMP_POSITIONS,
+  SHORELINE_BOLLARD_X,
+  SHORELINE_BOLLARD_Z,
+  UTILITY_POLE_POSITIONS,
   WALKABLE_ZONES,
   WORLD_COLLIDERS,
   WORLD_OBSTACLES,
@@ -254,7 +268,14 @@ export class CoastalStreetEngine {
   private readonly coastalTrees: CoastalTreeRig[] = [];
   private readonly mistBanks: MistBankItem[] = [];
   private readonly fallenLeaves: FallenLeavesRig;
-  private readonly floatingBoats: Array<{ mesh: THREE.Group; baseY: number; phase: number }> = [];
+  private readonly floatingBoats: Array<{
+    mesh: THREE.Group;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    baseYaw: number;
+    phase: number;
+  }> = [];
   private readonly cableRoute: CableRouteSystem;
   private lanternRevealRadius = LANTERN_REVEAL_RADIUS_NORMAL;
   private lanternActiveFloat = 0;
@@ -280,7 +301,12 @@ export class CoastalStreetEngine {
   private melahatFloor: MelahatFloor = 0;
   private melahatDoorOpen = true;
   private melahatDoorOpenAmount = 1;
+  private pendingMelahatAutoClose = false;
   private prevInMelahatHouse = false;
+  private colliderDebugGroup: THREE.Group | null = null;
+  private colliderDebugVisible = false;
+  private colliderDebugDoorBox: THREE.LineSegments | null = null;
+  private colliderDebugPlayerRing: THREE.LineLoop | null = null;
   private melahatResting = false;
   private melahatDialogueOpen = false;
   private melahatDialogueMode: 'opening' | 'revisit' = 'opening';
@@ -297,8 +323,22 @@ export class CoastalStreetEngine {
   private readonly nodePuzzles = new NodePuzzleController();
   private readonly houseLighting = new HouseLightingSequence();
   private readonly routeNodes: InternalRouteNode[] = [];
-  private readonly seaUniforms = { uTime: { value: 0 }, uWaveAmp: { value: 1.0 } };
+  private readonly seaUniforms = {
+    uTime: { value: 0 },
+    uWaveAmp: { value: 1.0 },
+    uBoatPos: { value: new THREE.Vector2(OPENING_STORM_BOAT_BASE.x, OPENING_STORM_BOAT_BASE.z) },
+    uBoatWake: { value: 0 },
+    uShoreX: { value: OPENING_SHORE_CURB_X },
+  };
   private readonly rainMotes: THREE.Points;
+  private readonly nearRainLines: THREE.LineSegments;
+  private readonly farRainLines: THREE.LineSegments;
+  private readonly nearRainMat: THREE.LineBasicMaterial;
+  private readonly farRainMat: THREE.LineBasicMaterial;
+  private readonly nearRainDrops: Array<{ x: number; y: number; z: number; speed: number; len: number }> = [];
+  private readonly farRainDrops: Array<{ x: number; y: number; z: number; speed: number; len: number }> = [];
+  private lighthouseBeamMat: THREE.MeshBasicMaterial | null = null;
+  private wasInsideAnyBuilding = false;
 
   private readonly keysPressed = new Set<string>();
   private touchMove: MoveInput = { x: 0, y: 0 };
@@ -325,6 +365,8 @@ export class CoastalStreetEngine {
   private noticeTimerSec = 0;
   private inventoryNoticeTimerSec = 0;
   private readonly interiorPresence = new Map<string, boolean>();
+  private readonly wallVisibilityState = new Map<string, BuildingWallVisibility>();
+  private camIndoorBlend = 0;
   private nearGenerator = false;
   private canActivateGen = false;
   private nearBarrier = false;
@@ -443,6 +485,18 @@ export class CoastalStreetEngine {
     this.scene.add(this.openingEnv.root);
 
     this.rainMotes = this.buildMistParticles();
+    const nearRain = this.buildSlantedRainLayer(120, 22, 22, 7.6, 0.28, '#a9c7d8', 0.62, this.nearRainDrops);
+    this.nearRainLines = nearRain.lines;
+    this.nearRainMat = nearRain.mat;
+    const farRain = this.buildSlantedRainLayer(110, 72, 54, 11.2, 0.15, '#7da2b8', 1.05, this.farRainDrops);
+    this.farRainLines = farRain.lines;
+    this.farRainMat = farRain.mat;
+    for (const child of this.lighthouse.beaconPivot.children) {
+      if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshBasicMaterial) {
+        this.lighthouseBeamMat = child.material;
+        break;
+      }
+    }
 
     // Hydrate saved puzzle progress so generator state & street lights stay consistent across reloads
     this.hydrateSavedPuzzleState();
@@ -496,24 +550,89 @@ export class CoastalStreetEngine {
     const sky = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(sky);
 
-    const seaGeo = new THREE.PlaneGeometry(240, 240, 36, 36);
+    const seaGeo = new THREE.PlaneGeometry(240, 240, 44, 44);
     seaGeo.rotateX(-Math.PI / 2);
     const seaMat = new THREE.MeshStandardMaterial({
-      color: '#0b2434',
-      roughness: 0.16,
-      metalness: 0.68,
+      color: '#092131',
+      roughness: 0.36,
+      metalness: 0.26,
     });
     seaMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.seaUniforms.uTime;
       shader.uniforms.uWaveAmp = this.seaUniforms.uWaveAmp;
-      shader.vertexShader = 'uniform float uTime;\nuniform float uWaveAmp;\n' + shader.vertexShader;
+      shader.uniforms.uBoatPos = this.seaUniforms.uBoatPos;
+      shader.uniforms.uBoatWake = this.seaUniforms.uBoatWake;
+      shader.uniforms.uShoreX = this.seaUniforms.uShoreX;
+
+      shader.vertexShader =
+        'uniform float uTime;\nuniform float uWaveAmp;\nuniform vec2 uBoatPos;\nuniform float uBoatWake;\nvarying float vWaveCrest;\nvarying vec2 vWorldXZ;\n' +
+        shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <beginnormal_vertex>',
+        `
+        #include <beginnormal_vertex>
+        {
+          vec4 wpN = modelMatrix * vec4(position, 1.0);
+          float dhx = (cos(wpN.x * 0.21 + wpN.z * 0.09 + uTime * 1.15) * 0.024
+                    + sin(wpN.x * -0.14 + wpN.z * 0.27 + uTime * 0.88) * 0.013
+                    + cos(wpN.x * 0.34 - wpN.z * 0.29 + uTime * 1.62) * 0.016) * uWaveAmp;
+          float dhz = (cos(wpN.x * 0.21 + wpN.z * 0.09 + uTime * 1.15) * 0.010
+                    - sin(wpN.x * -0.14 + wpN.z * 0.27 + uTime * 0.88) * 0.025
+                    - cos(wpN.x * 0.34 - wpN.z * 0.29 + uTime * 1.62) * 0.014) * uWaveAmp;
+          objectNormal = normalize(vec3(-dhx, 1.0, -dhz));
+        }
+        `,
+      );
       shader.vertexShader = shader.vertexShader.replace(
         '#include <begin_vertex>',
         `
         #include <begin_vertex>
-        transformed.y += (sin(position.x * 0.24 + uTime * 1.1) * 0.11
-                        + cos(position.z * 0.30 + uTime * 0.85) * 0.09
-                        + sin((position.x * 0.17 - position.z * 0.21) + uTime * 1.65) * 0.045) * uWaveAmp;
+        vec4 wpSea = modelMatrix * vec4(position, 1.0);
+        float wx = wpSea.x;
+        float wz = wpSea.z;
+        float w1 = sin(wx * 0.21 + wz * 0.09 + uTime * 1.15) * 0.115;
+        float w2 = cos(wx * -0.14 + wz * 0.27 + uTime * 0.88) * 0.092;
+        float w3 = sin(wx * 0.34 - wz * 0.29 + uTime * 1.62) * 0.048;
+        float w4 = cos(wx * 0.52 + wz * 0.41 - uTime * 2.05) * 0.024;
+        float hWave = (w1 + w2 + w3 + w4) * uWaveAmp;
+        float bDist = length(vec2(wx, wz) - uBoatPos);
+        float wakeEnv = exp(-bDist * 0.22) * uBoatWake;
+        float wakeWave = sin(bDist * 2.35 - uTime * 4.4) * 0.12 * wakeEnv;
+        transformed.y += hWave + wakeWave;
+        vWaveCrest = clamp((hWave + 0.06) / (0.28 * max(0.7, uWaveAmp)), 0.0, 1.0);
+        vWorldXZ = vec2(wx, wz);
+        `,
+      );
+
+      shader.fragmentShader =
+        'uniform float uTime;\nuniform float uWaveAmp;\nuniform vec2 uBoatPos;\nuniform float uBoatWake;\nuniform float uShoreX;\nvarying float vWaveCrest;\nvarying vec2 vWorldXZ;\n' +
+        shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `
+        #include <color_fragment>
+        float distBoat = length(vWorldXZ - uBoatPos);
+        float wakeRing = smoothstep(0.55, 0.92, sin(distBoat * 2.15 - uTime * 4.2))
+                       * exp(-distBoat * 0.17) * uBoatWake;
+        float shoreDist = vWorldXZ.x - uShoreX;
+        float shoreWave = 0.5 + 0.5 * sin(vWorldXZ.y * 0.32 + uTime * 0.95);
+        float shoreWash = smoothstep(3.6, 0.0, abs(shoreDist - (0.65 + shoreWave * 0.75)))
+                        * step(-0.6, shoreDist)
+                        * (0.28 + 0.18 * smoothstep(1.0, 2.8, uWaveAmp));
+        float crestBreak = smoothstep(0.68, 0.98, vWaveCrest)
+                         * smoothstep(0.85, 2.4, uWaveAmp)
+                         * (0.14 + 0.16 * sin(vWorldXZ.x * 0.58 - vWorldXZ.y * 0.44 + uTime * 1.4));
+        float deepTint = smoothstep(8.0, 52.0, shoreDist);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.032, 0.088, 0.135), deepTint * 0.45);
+        float seaFoamMix = clamp(crestBreak + shoreWash + wakeRing * 0.52, 0.0, 0.68);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.49, 0.61, 0.68), seaFoamMix);
+        `,
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.88, clamp(seaFoamMix * 1.25, 0.0, 1.0));
         `,
       );
     };
@@ -649,10 +768,10 @@ export class CoastalStreetEngine {
     addWalkway(-19.75, -23.8, 3.2, 3.0); // north_yard -> house_north door
     addWalkway(-26.55, -5.0, 3.4, 3.2); // west garden -> house_west door
 
-    // Shoreline bollards (skip pier walkway opening!)
-    for (const z of [23.2, 14.5, 8.6, -12.0, -18.0, -24.5]) {
+    // Shoreline bollards (single source of truth shared with WORLD_OBSTACLES)
+    for (const z of SHORELINE_BOLLARD_Z) {
       const bollard = createPierBollard();
-      bollard.position.set(5.45, 0, z);
+      bollard.position.set(SHORELINE_BOLLARD_X, 0, z);
       this.scene.add(bollard);
     }
 
@@ -732,24 +851,45 @@ export class CoastalStreetEngine {
       this.pierLamps.push(lamp);
     });
 
-    // Two small fishing boats gently bobbing in the water flanking the pier
+    // Three small fishing boats gently responding to coastal swells beside the pier
     const boatNorth = createFishingBoat('#3b5968', false);
     boatNorth.position.set(14.5, -1.12, -12.8);
     boatNorth.rotation.y = Math.PI * 0.42;
     this.scene.add(boatNorth);
-    this.floatingBoats.push({ mesh: boatNorth, baseY: -1.12, phase: 0.4 });
+    this.floatingBoats.push({
+      mesh: boatNorth,
+      baseX: 14.5,
+      baseY: -1.12,
+      baseZ: -12.8,
+      baseYaw: Math.PI * 0.42,
+      phase: 0.4,
+    });
 
     const boatSouth = createFishingBoat('#6d4d3a', false);
     boatSouth.position.set(18.8, -1.12, -1.6);
     boatSouth.rotation.y = -Math.PI * 0.56;
     this.scene.add(boatSouth);
-    this.floatingBoats.push({ mesh: boatSouth, baseY: -1.12, phase: 2.1 });
+    this.floatingBoats.push({
+      mesh: boatSouth,
+      baseX: 18.8,
+      baseY: -1.12,
+      baseZ: -1.6,
+      baseYaw: -Math.PI * 0.56,
+      phase: 2.1,
+    });
 
     const boatOuter = createFishingBoat('#46666d', false);
     boatOuter.position.set(34.4, -1.12, -12.6);
     boatOuter.rotation.y = Math.PI * 0.14;
     this.scene.add(boatOuter);
-    this.floatingBoats.push({ mesh: boatOuter, baseY: -1.12, phase: 3.4 });
+    this.floatingBoats.push({
+      mesh: boatOuter,
+      baseX: 34.4,
+      baseY: -1.12,
+      baseZ: -12.6,
+      baseYaw: Math.PI * 0.14,
+      phase: 3.4,
+    });
 
     // Coastal Lighthouse (Deniz Feneri) perched east of pier_end via stone causeway
     this.lighthouse = createLighthouse(this.textures);
@@ -758,14 +898,10 @@ export class CoastalStreetEngine {
   }
 
   private buildUtilityLines(): void {
-    const polePositions: Array<[number, number]> = [
-      [-5.45, 11.4],
-      [-5.45, -1.2],
-      [-5.45, -15.4],
-    ];
-    for (const [x, z] of polePositions) {
+    // Single source of truth shared with WORLD_OBSTACLES in worldLayout.ts
+    for (const pos of UTILITY_POLE_POSITIONS) {
       const pole = createUtilityPole();
-      pole.position.set(x, 0, z);
+      pole.position.set(pos.x, 0, pos.z);
       this.scene.add(pole);
     }
 
@@ -780,11 +916,13 @@ export class CoastalStreetEngine {
       this.scene.add(new THREE.Line(geo, wireMat));
     };
 
-    addSagLine(new THREE.Vector3(-5.2, 5.75, 11.4), new THREE.Vector3(-5.2, 5.75, -1.2), 0.7);
-    addSagLine(new THREE.Vector3(-5.2, 5.75, -1.2), new THREE.Vector3(-5.2, 5.75, -15.4), 0.75);
-    addSagLine(new THREE.Vector3(-5.2, 5.75, -1.2), new THREE.Vector3(-9.4, 3.8, -4.1), 0.65);
-    addSagLine(new THREE.Vector3(-5.2, 5.75, -15.4), new THREE.Vector3(GENERATOR_POS.x, 1.9, GENERATOR_POS.z - 0.02), 0.25);
-    addSagLine(new THREE.Vector3(-5.2, 5.75, -15.4), new THREE.Vector3(5.2, 4.1, -9.25), 0.72);
+    const [poleS, poleM, poleN] = UTILITY_POLE_POSITIONS;
+    const armX = 0.25;
+    addSagLine(new THREE.Vector3(poleS.x + armX, 5.75, poleS.z), new THREE.Vector3(poleM.x + armX, 5.75, poleM.z), 0.7);
+    addSagLine(new THREE.Vector3(poleM.x + armX, 5.75, poleM.z), new THREE.Vector3(poleN.x + armX, 5.75, poleN.z), 0.75);
+    addSagLine(new THREE.Vector3(poleM.x + armX, 5.75, poleM.z), new THREE.Vector3(-9.4, 3.8, -4.1), 0.65);
+    addSagLine(new THREE.Vector3(poleN.x + armX, 5.75, poleN.z), new THREE.Vector3(GENERATOR_POS.x, 1.9, GENERATOR_POS.z - 0.02), 0.25);
+    addSagLine(new THREE.Vector3(poleN.x + armX, 5.75, poleN.z), new THREE.Vector3(5.2, 4.1, -9.25), 0.72);
   }
 
   private buildNaturalObstacles(): void {
@@ -908,7 +1046,7 @@ export class CoastalStreetEngine {
   }
 
   private buildMistParticles(): THREE.Points {
-    const count = 170;
+    const count = 90;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       positions[i * 3] = -36 + Math.random() * 80;
@@ -919,14 +1057,57 @@ export class CoastalStreetEngine {
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
       color: '#a3c0d1',
-      size: 0.09,
+      size: 0.085,
       transparent: true,
-      opacity: 0.25,
+      opacity: 0.19,
       depthWrite: false,
     });
     const points = new THREE.Points(geo, mat);
     this.scene.add(points);
     return points;
+  }
+
+  private buildSlantedRainLayer(
+    count: number,
+    spanX: number,
+    spanZ: number,
+    maxY: number,
+    opacity: number,
+    colorHex: string,
+    streakLen: number,
+    outDrops: Array<{ x: number; y: number; z: number; speed: number; len: number }>,
+  ): { lines: THREE.LineSegments; mat: THREE.LineBasicMaterial } {
+    const positions = new Float32Array(count * 2 * 3);
+    outDrops.length = 0;
+    for (let i = 0; i < count; i++) {
+      const drop = {
+        x: (Math.random() - 0.5) * spanX,
+        y: Math.random() * maxY,
+        z: (Math.random() - 0.5) * spanZ,
+        speed: 8.2 + Math.random() * 3.8,
+        len: streakLen * (0.78 + Math.random() * 0.44),
+      };
+      outDrops.push(drop);
+      const base = i * 6;
+      positions[base] = drop.x;
+      positions[base + 1] = drop.y;
+      positions[base + 2] = drop.z;
+      positions[base + 3] = drop.x + COASTAL_WIND_DIR.x * 0.25 * drop.len;
+      positions[base + 4] = drop.y - drop.len;
+      positions[base + 5] = drop.z + COASTAL_WIND_DIR.z * 0.25 * drop.len;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.frustumCulled = false;
+    this.scene.add(lines);
+    return { lines, mat };
   }
 
   private toRouteNodeStates(): RouteNodeState[] {
@@ -1021,6 +1202,9 @@ export class CoastalStreetEngine {
         this.setLanternFocus(true);
       }
     }
+    if (import.meta.env.DEV && e.code === 'KeyB') {
+      this.toggleColliderDebug();
+    }
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
@@ -1062,6 +1246,7 @@ export class CoastalStreetEngine {
         this.melahatFloor = 0;
         this.melahatDoorOpen = true;
         this.melahatDoorOpenAmount = 1;
+        this.pendingMelahatAutoClose = false;
         this.prevInMelahatHouse = false;
         this.melahatResting = false;
         this.melahatDialogueOpen = false;
@@ -1160,6 +1345,13 @@ export class CoastalStreetEngine {
   public toggleMelahatDoor(): void {
     this.audio.unlock();
     if (!isNearMelahatDoor(this.playerPos.x, this.playerPos.z, this.melahatFloor)) return;
+    if (
+      this.melahatDoorOpen &&
+      isPlayerInMelahatDoorThreshold(this.playerPos.x, this.playerPos.z, PLAYER_RADIUS)
+    ) {
+      return;
+    }
+    this.pendingMelahatAutoClose = false;
     this.melahatDoorOpen = !this.melahatDoorOpen;
     this.audio.playDoorToggle(this.melahatDoorOpen);
     this.emitSnapshot(true);
@@ -1426,6 +1618,7 @@ export class CoastalStreetEngine {
     this.melahatFloor = 0;
     this.melahatDoorOpen = true;
     this.melahatDoorOpenAmount = 1;
+    this.pendingMelahatAutoClose = false;
     this.prevInMelahatHouse = false;
     this.melahatResting = false;
     this.melahatDialogueOpen = false;
@@ -2477,12 +2670,6 @@ export class CoastalStreetEngine {
     const windGust =
       (0.75 + 0.35 * Math.sin(elapsed * 0.55) + 0.18 * Math.sin(elapsed * 1.45)) * stormWindBoost;
 
-    // Gentle boat bobbing beside the pier
-    for (const boat of this.floatingBoats) {
-      boat.mesh.position.y = boat.baseY + Math.sin(elapsed * 1.15 + boat.phase) * 0.08;
-      boat.mesh.rotation.z = Math.sin(elapsed * 0.85 + boat.phase) * 0.035;
-    }
-
     // Dynamic sea wave swell intensity & tidewash foam along the coastal seawall
     const targetWaveScale = getStormWaveScale(isStormBeat, isAwakeningBeat);
     this.seaUniforms.uWaveAmp.value = THREE.MathUtils.damp(
@@ -2491,11 +2678,29 @@ export class CoastalStreetEngine {
       1.8,
       dt,
     );
-    const foamOpacity = getStormFoamOpacity(isStormBeat, openingSnapPre.lightningFlash);
-    this.openingEnv.shoreFoamMat.opacity = foamOpacity * 0.62;
-    this.openingEnv.shoreFoamMesh.position.x = 7.4 + Math.sin(elapsed * 1.15) * 0.45;
 
-    // Opening Stage 1 — Storm boat taking on water with controlled stern-down sinking motion
+    // Moored boats responding smoothly to the shared coastal wave height & slope
+    const activeWaveAmp = this.seaUniforms.uWaveAmp.value;
+    for (const boat of this.floatingBoats) {
+      const mPose = evaluateMooredBoatPose(
+        boat.baseX,
+        boat.baseZ,
+        boat.baseY,
+        boat.baseYaw,
+        boat.phase,
+        elapsed,
+        activeWaveAmp,
+      );
+      boat.mesh.position.y = mPose.y;
+      boat.mesh.rotation.set(mPose.rotX, mPose.rotY, mPose.rotZ);
+    }
+
+    const foamOpacity = getStormFoamOpacity(isStormBeat, openingSnapPre.lightningFlash);
+    this.openingEnv.shoreFoamMat.opacity = foamOpacity * 0.56;
+    this.openingEnv.shoreFoamMesh.position.x =
+      7.35 + Math.sin(elapsed * 1.15) * (isStormBeat ? 0.65 : 0.38);
+
+    // Opening Stage 1 — Storm boat taking on water with wave-coupled stern-down sinking motion
     this.stormBoatRig.root.visible = isStormBeat;
     if (isStormBeat) {
       const sp = Math.min(1, this.opening.getStageElapsed() / OPENING_STORM_DURATION_SEC);
@@ -2505,6 +2710,16 @@ export class CoastalStreetEngine {
       this.stormBoatRig.waterPlane.position.y = 0.2 + pose.waterFill * 0.44;
       this.stormBoatRig.foamMat.opacity = foamOpacity;
       this.stormBoatRig.foamRing.position.y = 0.12 + pose.sinkProgress * 0.28;
+      const wakePulse = 1 + Math.sin(elapsed * 2.2) * 0.06 + pose.sinkProgress * 0.12;
+      this.stormBoatRig.foamRing.scale.set(wakePulse, 1, wakePulse);
+
+      this.seaUniforms.uBoatPos.value.set(pose.x, pose.z);
+      this.seaUniforms.uBoatWake.value = THREE.MathUtils.damp(
+        this.seaUniforms.uBoatWake.value,
+        1.0 - pose.sinkProgress * 0.35,
+        2.6,
+        dt,
+      );
 
       if (this.phase !== 'title') {
         this.stormCreakCooldownSec -= dt;
@@ -2517,6 +2732,19 @@ export class CoastalStreetEngine {
           this.stormCreakCooldownSec = 1.9 + Math.random() * 1.6;
         }
       }
+    } else {
+      this.seaUniforms.uBoatWake.value = THREE.MathUtils.damp(
+        this.seaUniforms.uBoatWake.value,
+        0,
+        2.0,
+        dt,
+      );
+    }
+
+    // Smooth atmospheric fog depth across storm, awakening, opening shore, and calm play
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      const targetFog = getFogDensityForStage(isStormBeat, isAwakeningBeat, openingActiveBefore);
+      this.scene.fog.density = THREE.MathUtils.damp(this.scene.fog.density, targetFog, 0.85, dt);
     }
 
     // Sway coastal tree branches with the wind
@@ -2535,13 +2763,13 @@ export class CoastalStreetEngine {
       bank.mesh.position.z = bank.baseZ + Math.cos(elapsed * 0.14 * bank.speed + bank.phase) * 2.1;
     }
 
-    // Animate wind-blown fallen leaves across wet street & courtyard
+    // Animate wind-blown fallen leaves across wet street & courtyard along COASTAL_WIND_DIR
     const leafItems = this.fallenLeaves.items;
     for (let i = 0; i < leafItems.length; i += 1) {
       const leaf = leafItems[i];
       const push = leaf.speed * windGust * dt;
-      leaf.x -= push * 0.72;
-      leaf.z += push * 0.38 + Math.sin(elapsed * 1.6 + leaf.phase) * 0.14 * dt;
+      leaf.x += push * COASTAL_WIND_DIR.x * 0.78;
+      leaf.z += push * COASTAL_WIND_DIR.z * 0.96 + Math.sin(elapsed * 1.6 + leaf.phase) * 0.12 * dt;
 
       // Wrap leaves seamlessly across the expanded coastal neighborhood
       if (i % 5 === 0) {
@@ -2572,22 +2800,102 @@ export class CoastalStreetEngine {
     }
     this.fallenLeaves.mesh.instanceMatrix.needsUpdate = true;
 
+    // Coastal mist motes drifting smoothly with wind direction
     const posAttr = this.rainMotes.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const rainFallSpeed = isStormBeat ? 7.2 : openingActiveBefore ? 2.4 : 0;
     for (let i = 0; i < posAttr.count; i++) {
-      let y =
-        posAttr.getY(i) +
-        (rainFallSpeed > 0 ? -rainFallSpeed * dt : Math.sin(elapsed * 0.4 + i) * 0.003);
-      let x = posAttr.getX(i) - dt * (0.45 * windGust + (isStormBeat ? 2.6 : 0));
+      let y = posAttr.getY(i) + Math.sin(elapsed * 0.45 + i) * 0.004;
+      let x = posAttr.getX(i) + COASTAL_WIND_DIR.x * dt * (0.48 * windGust);
+      let z = posAttr.getZ(i) + COASTAL_WIND_DIR.z * dt * (0.48 * windGust);
       if (x < -36) x = 44;
-      if (y < 0.3) y = 4.8 + (i % 5) * 0.25;
-      posAttr.setXY(i, x, y);
+      if (z > 27) z = -31;
+      if (y < 0.4) y = 5.4;
+      posAttr.setXYZ(i, x, y, z);
     }
     posAttr.needsUpdate = true;
 
-    // Gentle rotating coastal lighthouse beacon beam & warm watchroom breathing
+    // Two-depth wind-aligned rain layers (silenced indoors so rain never enters roofs)
+    const rainIntensity = getRainIntensityForStage(
+      isStormBeat,
+      isAwakeningBeat,
+      openingActiveBefore,
+      this.wasInsideAnyBuilding,
+    );
+    const rainVisible = rainIntensity > 0.01;
+    this.nearRainLines.visible = rainVisible;
+    this.farRainLines.visible = rainVisible;
+    if (rainVisible) {
+      this.nearRainMat.opacity = THREE.MathUtils.damp(
+        this.nearRainMat.opacity,
+        0.08 + rainIntensity * 0.24,
+        4.2,
+        dt,
+      );
+      this.farRainMat.opacity = THREE.MathUtils.damp(
+        this.farRainMat.opacity,
+        0.04 + rainIntensity * 0.14,
+        4.2,
+        dt,
+      );
+      const windDrift = (1.6 + rainIntensity * 3.8) * Math.min(2.6, windGust * 0.85);
+      const slantFactor = 0.12 + rainIntensity * 0.24;
+
+      const nearCenterX = isStormBeat ? this.stormBoatRig.root.position.x - 4.0 : this.playerPos.x;
+      const nearCenterZ = isStormBeat ? this.stormBoatRig.root.position.z + 3.0 : this.playerPos.z;
+      const nearAttr = this.nearRainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const nearArr = nearAttr.array as Float32Array;
+      for (let i = 0; i < this.nearRainDrops.length; i++) {
+        const d = this.nearRainDrops[i];
+        d.x += COASTAL_WIND_DIR.x * windDrift * dt;
+        d.z += COASTAL_WIND_DIR.z * windDrift * dt;
+        d.y -= d.speed * (0.72 + rainIntensity * 0.65) * dt;
+        if (d.y < -0.4) {
+          d.y = 7.4;
+          d.x = nearCenterX + (Math.random() - 0.5) * 22;
+          d.z = nearCenterZ + (Math.random() - 0.5) * 22;
+        } else {
+          if (d.x < nearCenterX - 11) d.x += 22;
+          if (d.x > nearCenterX + 11) d.x -= 22;
+          if (d.z < nearCenterZ - 11) d.z += 22;
+          if (d.z > nearCenterZ + 11) d.z -= 22;
+        }
+        const b = i * 6;
+        nearArr[b] = d.x;
+        nearArr[b + 1] = d.y;
+        nearArr[b + 2] = d.z;
+        nearArr[b + 3] = d.x + COASTAL_WIND_DIR.x * slantFactor * d.len;
+        nearArr[b + 4] = d.y - d.len;
+        nearArr[b + 5] = d.z + COASTAL_WIND_DIR.z * slantFactor * d.len;
+      }
+      nearAttr.needsUpdate = true;
+
+      const farAttr = this.farRainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const farArr = farAttr.array as Float32Array;
+      for (let i = 0; i < this.farRainDrops.length; i++) {
+        const d = this.farRainDrops[i];
+        d.x += COASTAL_WIND_DIR.x * windDrift * 0.85 * dt;
+        d.z += COASTAL_WIND_DIR.z * windDrift * 0.85 * dt;
+        d.y -= d.speed * (0.62 + rainIntensity * 0.52) * dt;
+        if (d.y < -0.6) d.y = 11.0;
+        if (d.x < -34) d.x += 78;
+        if (d.z > 27) d.z -= 58;
+        const b = i * 6;
+        farArr[b] = d.x;
+        farArr[b + 1] = d.y;
+        farArr[b + 2] = d.z;
+        farArr[b + 3] = d.x + COASTAL_WIND_DIR.x * slantFactor * d.len;
+        farArr[b + 4] = d.y - d.len;
+        farArr[b + 5] = d.z + COASTAL_WIND_DIR.z * slantFactor * d.len;
+      }
+      farAttr.needsUpdate = true;
+    }
+
+    // Gentle rotating coastal lighthouse beacon beam & restrained haze breathing
     this.lighthouse.beaconPivot.rotation.y = elapsed * 0.44;
     this.lighthouse.interiorLight.intensity = 2.8 + Math.sin(elapsed * 2.1) * 0.25;
+    if (this.lighthouseBeamMat) {
+      const stormBoost = isStormBeat ? 0.01 : 0;
+      this.lighthouseBeamMat.opacity = 0.082 + stormBoost + Math.sin(elapsed * 0.85) * 0.008;
+    }
 
     // Optional Q/R keyboard camera rotation fallback alongside right-side touch drag
     if (this.phase !== 'title' && playerHasControl) {
@@ -2631,10 +2939,15 @@ export class CoastalStreetEngine {
         if (step.dx !== 0 || step.dz !== 0) {
           const prevX = this.playerPos.x;
           const prevZ = this.playerPos.z;
+          const doorClosed =
+            !this.melahatDoorOpen &&
+            this.melahatDoorOpenAmount < 0.55 &&
+            !isPlayerInMelahatDoorThreshold(prevX, prevZ, PLAYER_RADIUS, 0);
           const activeColliders = getActiveCollidersForMelahatFloor(
             WORLD_COLLIDERS,
             this.melahatFloor,
             isOnMelahatStairs(prevX, prevZ),
+            doorClosed,
           );
           const nextPos = stepInWorld(
             { x: prevX, z: prevZ },
@@ -2674,8 +2987,19 @@ export class CoastalStreetEngine {
       }
     }
 
-    // Soft automatic door close on entering Melahat's house so wind/rain muffle audibly behind the player
+    // Soft automatic door close on entering Melahat's house once player steps clear of threshold
     if (this.phase !== 'title' && inMelahatHouse && !this.prevInMelahatHouse && this.melahatDoorOpen) {
+      this.pendingMelahatAutoClose = true;
+    }
+    if (!inMelahatHouse || !this.melahatDoorOpen) {
+      this.pendingMelahatAutoClose = false;
+    }
+    if (
+      this.pendingMelahatAutoClose &&
+      this.melahatDoorOpen &&
+      !isPlayerInMelahatDoorThreshold(this.playerPos.x, this.playerPos.z, PLAYER_RADIUS)
+    ) {
+      this.pendingMelahatAutoClose = false;
       this.melahatDoorOpen = false;
       this.audio.playDoorToggle(false);
     }
@@ -2733,7 +3057,7 @@ export class CoastalStreetEngine {
         openingSnap.stormAudioLevel,
         openingSnap.hearthAudioLevel,
       );
-      this.audio.setAtmosphereMix(mixed.stormLevel, mixed.hearthLevel, mixed.seaLevel);
+      this.audio.setAtmosphereMix(mixed.stormLevel, mixed.hearthLevel, mixed.seaLevel, windGust);
       if (openingSnap.lightningFlash > 0.65 && !this.lastThunderFlag) {
         this.lastThunderFlag = true;
         this.audio.playStormThunderSoft();
@@ -3421,7 +3745,7 @@ export class CoastalStreetEngine {
       }
     }
 
-    // Cutaway roofs cleanly with doorway hysteresis whenever the player enters/exits any house or lighthouse
+    // Generalized roof & wall cutaway with doorway/angular hysteresis for all 4 houses + lighthouse
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
     const evaluateBuildingInside = (
@@ -3437,6 +3761,22 @@ export class CoastalStreetEngine {
       this.interiorPresence.set(buildingId, next);
       return next;
     };
+    const updateBuildingWalls = (
+      buildingId: string,
+      inside: boolean,
+      bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+    ): BuildingWallVisibility => {
+      const prev = this.wallVisibilityState.get(buildingId);
+      const next = getBuildingWallCutawayVisibility(
+        inside,
+        { x: px, z: pz },
+        { x: this.camera.position.x, z: this.camera.position.z },
+        bounds,
+        prev,
+      );
+      this.wallVisibilityState.set(buildingId, next);
+      return next;
+    };
 
     let insideAnyBuilding = false;
     const lockedSpec = getEnterableHouseSpec('locked_house');
@@ -3445,6 +3785,13 @@ export class CoastalStreetEngine {
       : false;
     this.lockedHouse.roofGroup.visible = !inLocked;
     this.lockedHouse.interiorLight.intensity = inLocked ? 6.5 : 2.4;
+    if (lockedSpec) {
+      const wallVis = updateBuildingWalls('locked_house', inLocked, lockedSpec.interiorBounds);
+      this.lockedHouse.walls.north.visible = wallVis.north;
+      this.lockedHouse.walls.south.visible = wallVis.south;
+      this.lockedHouse.walls.east.visible = wallVis.east;
+      this.lockedHouse.walls.west.visible = wallVis.west;
+    }
     if (inLocked) insideAnyBuilding = true;
 
     BACKDROP_HOUSE_IDS.forEach((id, idx) => {
@@ -3460,6 +3807,7 @@ export class CoastalStreetEngine {
         : id === 'house_south'
           ? 0.55
           : 2.4;
+      const wallVis = updateBuildingWalls(spec.id, inside, spec.interiorBounds);
       if (id === 'house_south' && this.melahatHouseRig) {
         const onStairs = isOnMelahatStairs(px, pz);
         const showUpper = shouldShowMelahatUpperFloor(
@@ -3469,12 +3817,6 @@ export class CoastalStreetEngine {
           onStairs,
         );
         this.melahatHouseRig.upperFloorGroup.visible = showUpper;
-        // Hide only the single camera-facing exterior wall on both ground & upper floors
-        const wallVis = getMelahatWallCutawayVisibility(
-          inside,
-          this.camera.position.x - MELAHAT_HOUSE_CENTER.x,
-          this.camera.position.z - MELAHAT_HOUSE_CENTER.z,
-        );
         const gWalls = this.melahatHouseRig.groundWalls;
         if (inside && !showUpper) {
           gWalls.north.visible = wallVis.north;
@@ -3499,13 +3841,24 @@ export class CoastalStreetEngine {
           uWalls.east.visible = true;
           uWalls.west.visible = true;
         }
+      } else if (rig.walls) {
+        rig.walls.north.visible = wallVis.north;
+        rig.walls.south.visible = wallVis.south;
+        rig.walls.east.visible = wallVis.east;
+        rig.walls.west.visible = wallVis.west;
       }
       if (inside) insideAnyBuilding = true;
     });
 
     const inLighthouse = evaluateBuildingInside('lighthouse', LIGHTHOUSE_INTERIOR_BOUNDS);
     this.lighthouse.roofGroup.visible = !inLighthouse;
+    const lhWallVis = updateBuildingWalls('lighthouse', inLighthouse, LIGHTHOUSE_INTERIOR_BOUNDS);
+    this.lighthouse.walls.north.visible = lhWallVis.north;
+    this.lighthouse.walls.south.visible = lhWallVis.south;
+    this.lighthouse.walls.east.visible = lhWallVis.east;
+    this.lighthouse.walls.west.visible = lhWallVis.west;
     if (inLighthouse) insideAnyBuilding = true;
+    this.wasInsideAnyBuilding = insideAnyBuilding;
 
     // Camera framing: opening storm/awakening cinema beats + player orbit + solid obstacle pullback + interior overhead
     if (this.phase === 'title') {
@@ -3514,13 +3867,13 @@ export class CoastalStreetEngine {
     } else if (openingActive && openingSnap.stage === 'storm') {
       const sp = Math.min(1, this.opening.getStageElapsed() / OPENING_STORM_DURATION_SEC);
       _camTargetPos.set(
-        18.2 - sp * 1.6 + Math.sin(elapsed * 1.95) * 0.55,
-        2.15 + Math.cos(elapsed * 1.65) * 0.38,
-        14.6 + Math.sin(elapsed * 1.3) * 0.45,
+        18.2 - sp * 1.6 + Math.sin(elapsed * 1.45) * 0.26,
+        2.15 + Math.cos(elapsed * 1.18) * 0.18,
+        14.6 + Math.sin(elapsed * 0.96) * 0.22,
       );
       _camLookAt.set(
-        24.0 + Math.sin(elapsed * 1.5) * 0.4,
-        0.55 + Math.sin(elapsed * 2.1) * 0.32,
+        24.0 + Math.sin(elapsed * 1.15) * 0.2,
+        0.55 + Math.sin(elapsed * 1.45) * 0.16,
         8.0,
       );
     } else if (openingActive && openingSnap.stage === 'awakening') {
@@ -3549,27 +3902,40 @@ export class CoastalStreetEngine {
         MELAHAT_HOUSE_CENTER.z - 0.55,
       );
     } else {
+      // Smooth indoor/outdoor doorway blend so crossing thresholds never snaps distance, pitch, or obstruction pull
+      this.camIndoorBlend = THREE.MathUtils.damp(
+        this.camIndoorBlend,
+        insideAnyBuilding ? 1 : 0,
+        3.6,
+        dt,
+      );
       const portraitDist = this.camera.aspect < 0.75 ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
-      const effectiveDist = insideAnyBuilding ? Math.min(portraitDist, 6.2) : portraitDist;
-      const effectivePitch = insideAnyBuilding ? Math.max(this.cameraPitch, 0.74) : this.cameraPitch;
+      const indoorDist = Math.min(portraitDist, 6.0);
+      const effectiveDist = THREE.MathUtils.lerp(portraitDist, indoorDist, this.camIndoorBlend);
+      const indoorPitch = Math.max(this.cameraPitch, 0.74);
+      const effectivePitch = THREE.MathUtils.lerp(this.cameraPitch, indoorPitch, this.camIndoorBlend);
       const orbitPos = computeOrbitCameraPosition(
         { x: this.playerPos.x, z: this.playerPos.z },
         { yaw: this.cameraYaw, pitch: effectivePitch },
         effectiveDist,
         this.playerPos.y + 1.45,
       );
-      const desired = insideAnyBuilding
-        ? orbitPos
-        : resolveCameraObstruction(
-            { x: this.playerPos.x, z: this.playerPos.z },
-            orbitPos,
-            CAMERA_BLOCKER_COLLIDERS,
-          );
-      _camTargetPos.set(desired.x, Math.max(this.playerPos.y + 1.0, desired.y), desired.z);
+      const obstructedPos = resolveCameraObstruction(
+        { x: this.playerPos.x, z: this.playerPos.z },
+        orbitPos,
+        CAMERA_BLOCKER_COLLIDERS,
+      );
+      // Outside: pull forward to avoid obstacles. Inside: stay close & overhead (wall cutaway keeps sightline open).
+      const desiredX = THREE.MathUtils.lerp(obstructedPos.x, orbitPos.x, this.camIndoorBlend);
+      const desiredY = THREE.MathUtils.lerp(obstructedPos.y, orbitPos.y, this.camIndoorBlend);
+      const desiredZ = THREE.MathUtils.lerp(obstructedPos.z, orbitPos.z, this.camIndoorBlend);
+      _camTargetPos.set(desiredX, Math.max(this.playerPos.y + 1.0, desiredY), desiredZ);
+      const lookAhead = THREE.MathUtils.lerp(1.1, 0.45, this.camIndoorBlend);
+      const lookY = THREE.MathUtils.lerp(1.38, 1.05, this.camIndoorBlend);
       _camLookAt.set(
-        this.playerPos.x - Math.sin(this.cameraYaw) * (insideAnyBuilding ? 0.45 : 1.1),
-        this.playerPos.y + (insideAnyBuilding ? 1.05 : 1.38),
-        this.playerPos.z - Math.cos(this.cameraYaw) * (insideAnyBuilding ? 0.45 : 1.1),
+        this.playerPos.x - Math.sin(this.cameraYaw) * lookAhead,
+        this.playerPos.y + lookY,
+        this.playerPos.z - Math.cos(this.cameraYaw) * lookAhead,
       );
     }
 
@@ -3614,6 +3980,86 @@ export class CoastalStreetEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private toggleColliderDebug(): void {
+    if (!import.meta.env.DEV) return;
+    this.colliderDebugVisible = !this.colliderDebugVisible;
+    if (this.colliderDebugVisible && !this.colliderDebugGroup) {
+      const group = new THREE.Group();
+      const wallMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, depthTest: false });
+      const solidMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, depthTest: false });
+      const upperMat = new THREE.LineBasicMaterial({ color: 0xc084fc, depthTest: false });
+      const doorMat = new THREE.LineBasicMaterial({ color: 0xef4444, depthTest: false, transparent: true, opacity: 0.95 });
+      const playerMat = new THREE.LineBasicMaterial({ color: 0x84cc16, depthTest: false });
+
+      const addBox = (
+        minX: number,
+        maxX: number,
+        minZ: number,
+        maxZ: number,
+        baseY: number,
+        height: number,
+        mat: THREE.LineBasicMaterial,
+      ): THREE.LineSegments => {
+        const w = Math.max(0.05, maxX - minX);
+        const d = Math.max(0.05, maxZ - minZ);
+        const h = Math.max(0.2, height);
+        const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d));
+        const wire = new THREE.LineSegments(geo, mat);
+        wire.position.set((minX + maxX) * 0.5, baseY + h * 0.5, (minZ + maxZ) * 0.5);
+        wire.renderOrder = 999;
+        group.add(wire);
+        return wire;
+      };
+
+      for (const obs of WORLD_OBSTACLES) {
+        const c = obs.collider;
+        addBox(c.minX, c.maxX, c.minZ, c.maxZ, 0, obs.height, obs.blocksCamera ? wallMat : solidMat);
+      }
+      for (const c of MELAHAT_UPPER_COLLIDERS) {
+        addBox(c.minX, c.maxX, c.minZ, c.maxZ, MELAHAT_SECOND_FLOOR_Y, 1.0, upperMat);
+      }
+      this.colliderDebugDoorBox = addBox(
+        MELAHAT_DOOR_COLLIDER.minX,
+        MELAHAT_DOOR_COLLIDER.maxX,
+        MELAHAT_DOOR_COLLIDER.minZ,
+        MELAHAT_DOOR_COLLIDER.maxZ,
+        MELAHAT_GROUND_Y,
+        2.15,
+        doorMat,
+      );
+
+      const segs = 24;
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < segs; i += 1) {
+        const a = (i / segs) * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(a) * PLAYER_RADIUS, 0, Math.sin(a) * PLAYER_RADIUS));
+      }
+      const ringGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      const ring = new THREE.LineLoop(ringGeo, playerMat);
+      ring.renderOrder = 1000;
+      group.add(ring);
+      this.colliderDebugPlayerRing = ring;
+
+      this.colliderDebugGroup = group;
+      this.scene.add(group);
+    }
+    if (this.colliderDebugGroup) {
+      this.colliderDebugGroup.visible = this.colliderDebugVisible;
+    }
+  }
+
+  private updateColliderDebug(): void {
+    if (!import.meta.env.DEV || !this.colliderDebugVisible || !this.colliderDebugGroup) return;
+    if (this.colliderDebugPlayerRing) {
+      this.colliderDebugPlayerRing.position.set(this.playerPos.x, this.playerPos.y + 0.08, this.playerPos.z);
+    }
+    if (this.colliderDebugDoorBox) {
+      const mat = this.colliderDebugDoorBox.material as THREE.LineBasicMaterial;
+      const closed = !this.melahatDoorOpen && this.melahatDoorOpenAmount < 0.55;
+      mat.opacity = closed ? 0.95 : 0.2;
+    }
+  }
+
   private tick = (): void => {
     if (this.disposed) return;
     const dt = Math.min(this.clock.getDelta(), MAX_FRAME_DELTA_SEC);
@@ -3621,6 +4067,9 @@ export class CoastalStreetEngine {
 
     if (!this.contextLost) {
       this.updateSimulation(dt, elapsed);
+      if (import.meta.env.DEV) {
+        this.updateColliderDebug();
+      }
       this.renderer.render(this.scene, this.camera);
     }
 
