@@ -390,6 +390,10 @@ export const App: React.FC = () => {
     engineRef.current?.clearInventoryNotice();
   }, []);
 
+  const handleToggleColliderDebug = useCallback(() => {
+    engineRef.current?.toggleColliderDebug();
+  }, []);
+
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#08131d]">
       <div ref={mountRef} className="h-full w-full" />
@@ -436,6 +440,7 @@ export const App: React.FC = () => {
         onReleaseHeldItem={handleReleaseHeldItem}
         onMoveInventoryItem={handleMoveInventoryItem}
         onClearInventoryNotice={handleClearInventoryNotice}
+        onToggleColliderDebug={handleToggleColliderDebug}
       />
     </main>
   );

@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   Backpack,
   BookOpen,
+  Box,
   DoorClosed,
   DoorOpen,
   Flame,
@@ -150,9 +151,11 @@ interface GameHudProps {
   onReleaseHeldItem: () => void;
   onMoveInventoryItem: (itemId: InventoryItemId, targetSection: InventorySection) => void;
   onClearInventoryNotice: () => void;
+  onToggleColliderDebug?: () => void;
 }
 
 const STICK_RADIUS = 42;
+const DEBUG_TOOLS_ENABLED = import.meta.env.VITE_DEBUG_TOOLS === 'true';
 
 export const GameHud: React.FC<GameHudProps> = ({
   snapshot,
@@ -197,6 +200,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onReleaseHeldItem,
   onMoveInventoryItem,
   onClearInventoryNotice,
+  onToggleColliderDebug,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
@@ -373,13 +377,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                 aria-label="Envanter"
                 aria-expanded={inventoryOpen}
                 data-testid="inventory-button"
-                className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11 ${
+                className={`relative flex h-12 w-12 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
                   inventoryOpen
                     ? 'border-[#fbbf24] bg-[#193345]/95 text-[#fde68a]'
                     : 'border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] hover:border-[#f59e0b]/60 hover:text-[#fde68a]'
                 }`}
               >
-                <Backpack className="h-4 w-4" />
+                <Backpack className="h-5 w-5" />
                 {snapshot.inventory.heldItemId && (
                   <span
                     aria-hidden="true"
@@ -398,13 +402,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }}
                 aria-label="Gözlem defteri"
                 aria-expanded={notebookOpen}
-                className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11 ${
+                className={`relative flex h-12 w-12 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
                   notebookOpen
                     ? 'border-[#fbbf24] bg-[#193345]/95 text-[#fde68a]'
                     : 'border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] hover:border-[#f59e0b]/60 hover:text-[#fde68a]'
                 }`}
               >
-                <BookOpen className="h-4 w-4" />
+                <BookOpen className="h-5 w-5" />
                 {snapshot.notebook.loggedCount > 0 && (
                   <span
                     aria-hidden="true"
@@ -422,27 +426,27 @@ export const GameHud: React.FC<GameHudProps> = ({
                   setSettingsOpen((prev) => !prev);
                 }}
                 aria-label="Kamera hassasiyeti"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11"
+                className="flex h-12 w-12 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
               >
-                <SlidersHorizontal className="h-4 w-4" />
+                <SlidersHorizontal className="h-5 w-5" />
               </button>
             )}
             <button
               type="button"
               onClick={onToggleMute}
               aria-label={snapshot.muted ? 'Sesi aç' : 'Sesi kapat'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11"
+              className="flex h-12 w-12 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
             >
-              {snapshot.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              {snapshot.muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
             </button>
             {isPlayable && (
               <button
                 type="button"
                 onClick={onRestart}
                 aria-label="Tekrar oyna"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] sm:h-11 sm:w-11"
+                className="flex h-12 w-12 items-center justify-center rounded-lg border border-[#2a4354] bg-[#0c1b26]/92 text-[#dce6ed] transition-colors hover:border-[#f59e0b]/60 hover:text-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
               >
-                <RotateCcw className="h-4 w-4" />
+                <RotateCcw className="h-5 w-5" />
               </button>
             )}
 
@@ -597,6 +601,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                   Çevrimdışı mod: {snapshot.apiSyncError}
                 </p>
               )}
+            </div>
+          )}
+          {DEBUG_TOOLS_ENABLED && isPlayable && onToggleColliderDebug && (
+            <div className="pointer-events-auto mt-1 flex items-center" onPointerDown={stopBubble}>
+              <button
+                type="button"
+                data-testid="debug-colliders-button"
+                onClick={onToggleColliderDebug}
+                aria-label="Collider görünümü"
+                aria-pressed={Boolean(snapshot.debugCollidersVisible)}
+                className={`flex min-h-[48px] min-w-[48px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22d3ee] ${
+                  snapshot.debugCollidersVisible
+                    ? 'border-[#22d3ee] bg-[#0e2a38]/95 text-[#67e8f9]'
+                    : 'border-[#2a4354] bg-[#0c1b26]/90 text-[#9cb7c8]'
+                }`}
+              >
+                <Box className="h-4 w-4 shrink-0" />
+                <span>Çarpışma</span>
+              </button>
             </div>
           )}
         </header>
@@ -1233,7 +1256,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenNodePuzzle(snapshot.nodePuzzle.nearNodeId ?? undefined)}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                      className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
                     >
                       <Wrench className="h-4 w-4 shrink-0" />
                       <span>Bulmacayı aç: {snapshot.nodePuzzle.nearNodeLabel}</span>
@@ -1307,7 +1330,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <button
                       type="button"
                       onClick={onInspectTrace}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#c79338] bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f7e2a8] transition-colors hover:border-[#fbbf24] hover:bg-[#1e3b4e] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a] sm:text-sm"
+                      className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg border border-[#c79338] bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f7e2a8] transition-colors hover:border-[#fbbf24] hover:bg-[#1e3b4e] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a] sm:text-sm"
                     >
                       <Search className="h-4 w-4 shrink-0 text-[#fbbf24]" />
                       <span>İzi incele: {snapshot.notebook.activeInspectTarget.title}</span>
@@ -1347,7 +1370,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <button
                     type="button"
                     onClick={onTriggerSpatialEcho}
-                    className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#a89468] bg-[#132634]/95 px-3.5 py-2 text-xs font-medium text-[#ede0bf] transition-colors hover:border-[#d8c196] hover:bg-[#1a3345] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e4d2a8] sm:text-sm"
+                    className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg border border-[#a89468] bg-[#132634]/95 px-3.5 py-2 text-xs font-medium text-[#ede0bf] transition-colors hover:border-[#d8c196] hover:bg-[#1a3345] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e4d2a8] sm:text-sm"
                   >
                     <Flame className="h-4 w-4 shrink-0 text-[#d8c196]" />
                     <span>
@@ -1420,7 +1443,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <button
                     type="button"
                     onClick={onOpenHumanDialogue}
-                    className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#5a7d91] bg-[#122634]/95 px-3.5 py-2 text-xs font-medium text-[#e4edf2] transition-colors hover:border-[#d8c196] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e4d2a8] sm:text-sm"
+                    className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg border border-[#5a7d91] bg-[#122634]/95 px-3.5 py-2 text-xs font-medium text-[#e4edf2] transition-colors hover:border-[#d8c196] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e4d2a8] sm:text-sm"
                   >
                     <MessageSquare className="h-4 w-4 shrink-0 text-[#d8c196]" />
                     <span>Konuş: {snapshot.humanMemory.nearbyResidentName}</span>
@@ -1456,7 +1479,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <button
                     type="button"
                     onClick={onActivateGenerator}
-                    className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                    className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2.5 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
                   >
                     <Power className="h-4 w-4 shrink-0" />
                     <span>Jeneratörü çalıştır</span>
@@ -1466,7 +1489,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <button
                       type="button"
                       onClick={() => onToggleTerminalPanel()}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#b48940] bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f0dca8] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
+                      className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg border border-[#b48940] bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f0dca8] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
                     >
                       <Wrench className="h-4 w-4 shrink-0" />
                       <span>
@@ -1478,7 +1501,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <button
                       type="button"
                       onClick={onTryStartGenerator}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#345063] bg-[#0e202c]/95 px-3.5 py-2 text-xs font-medium text-[#b5cad7] transition-colors hover:border-[#f59e0b]/60 whitespace-nowrap sm:text-sm"
+                      className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-lg border border-[#345063] bg-[#0e202c]/95 px-3.5 py-2 text-xs font-medium text-[#b5cad7] transition-colors hover:border-[#f59e0b]/60 whitespace-nowrap sm:text-sm"
                     >
                       <Power className="h-4 w-4 shrink-0" />
                       <span>Çalıştırmayı dene</span>
@@ -1564,7 +1587,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         <button
                           type="button"
                           onClick={onFinishOpeningChapter}
-                          className="flex min-h-[44px] items-center justify-center rounded-lg border border-[#3a5566] bg-[#10222f] px-3 text-xs font-medium text-[#cbd9e3] transition-colors hover:border-[#b48940]/70"
+                          className="flex min-h-[48px] items-center justify-center rounded-lg border border-[#3a5566] bg-[#10222f] px-3 text-xs font-medium text-[#cbd9e3] transition-colors hover:border-[#b48940]/70"
                         >
                           Mahalleye dön
                         </button>
@@ -1572,7 +1595,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <button
                       type="button"
                       onClick={onAdvanceMelahatDialogue}
-                      className="flex min-h-[44px] items-center justify-center rounded-lg bg-[#f59e0b] px-4 py-2 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
+                      className="flex min-h-[48px] items-center justify-center rounded-lg bg-[#f59e0b] px-4 py-2 text-sm font-semibold text-[#111921] transition-colors hover:bg-[#fbbf24] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#fde68a]"
                     >
                       {snapshot.melahatHaven.dialogueStep + 1 < snapshot.melahatHaven.dialogueTotal
                         ? 'Devam'
@@ -1584,53 +1607,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
             )}
-
-            {/* Minimal contextual safe-haven controls (no survival meters or timers) */}
-            {isPlayable &&
-              openingHasControl &&
-              !snapshot.melahatHaven.dialogueOpen &&
-              !snapshot.humanMemory.dialogueOpen &&
-              (snapshot.melahatHaven.nearDoor ||
-                snapshot.melahatHaven.nearDivan ||
-                snapshot.melahatHaven.resting ||
-                snapshot.melahatHaven.nearMelahat) && (
-                <div className="flex flex-wrap items-center justify-center gap-2" onPointerDown={stopBubble}>
-                  {snapshot.melahatHaven.nearDoor && !snapshot.melahatHaven.resting && (
-                    <button
-                      type="button"
-                      onClick={onToggleMelahatDoor}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#4c697a] bg-[#0f2230]/94 px-3.5 py-2 text-xs font-medium text-[#e1eaf0] transition-colors hover:border-[#fbbf24]/80 whitespace-nowrap sm:text-sm"
-                    >
-                      {snapshot.melahatHaven.doorOpen ? (
-                        <DoorClosed className="h-4 w-4 shrink-0 text-[#f3dca0]" />
-                      ) : (
-                        <DoorOpen className="h-4 w-4 shrink-0 text-[#f3dca0]" />
-                      )}
-                      <span>{snapshot.melahatHaven.doorOpen ? 'Kapıyı kapat' : 'Kapıyı aç'}</span>
-                    </button>
-                  )}
-                  {(snapshot.melahatHaven.nearDivan || snapshot.melahatHaven.resting) && (
-                    <button
-                      type="button"
-                      onClick={onToggleMelahatRest}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#b48940]/80 bg-[#152836]/95 px-3.5 py-2 text-xs font-medium text-[#f3dca0] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
-                    >
-                      <Sofa className="h-4 w-4 shrink-0" />
-                      <span>{snapshot.melahatHaven.resting ? 'Kalk' : 'Dinlen'}</span>
-                    </button>
-                  )}
-                  {snapshot.melahatHaven.nearMelahat && !snapshot.melahatHaven.resting && (
-                    <button
-                      type="button"
-                      onClick={onOpenMelahatDialogue}
-                      className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-lg border border-[#b48940]/85 bg-[#162d3d]/95 px-3.5 py-2 text-xs font-semibold text-[#f3dca0] transition-colors hover:border-[#fbbf24] whitespace-nowrap sm:text-sm"
-                    >
-                      <MessageSquare className="h-4 w-4 shrink-0" />
-                      <span>Konuş: Melahat</span>
-                    </button>
-                  )}
-                </div>
-              )}
 
             {/* Narrative caption during opening chapter OR regular bottom hint */}
             {isOpeningActive ? (
@@ -1651,7 +1627,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   onClick={onSkipOpeningIntro}
-                  className="pointer-events-auto min-h-[44px] rounded-lg border border-[#3a5566] bg-[#0b1923]/88 px-4 text-xs font-medium text-[#dce6ed] transition-colors hover:border-[#fbbf24]/70 hover:text-[#fde68a]"
+                  className="pointer-events-auto min-h-[48px] rounded-lg border border-[#3a5566] bg-[#0b1923]/88 px-4 text-xs font-medium text-[#dce6ed] transition-colors hover:border-[#fbbf24]/70 hover:text-[#fde68a]"
                 >
                   Geç
                 </button>
@@ -1682,111 +1658,164 @@ export const GameHud: React.FC<GameHudProps> = ({
                   />
                 </div>
 
-                {/* Right-side compact controls (stop propagation so tapping never spins camera) */}
-                {showLanternControls && (
+                {/* Right-side thumb controls: safe-haven door/rest/talk + lantern (zero overlap with left joystick) */}
+                {(showLanternControls ||
+                  (!snapshot.melahatHaven.dialogueOpen &&
+                    !snapshot.humanMemory.dialogueOpen &&
+                    (snapshot.melahatHaven.nearDoor ||
+                      snapshot.melahatHaven.nearDivan ||
+                      snapshot.melahatHaven.resting ||
+                      snapshot.melahatHaven.nearMelahat))) && (
                   <div className="pointer-events-auto flex flex-col items-end gap-2" onPointerDown={stopBubble}>
-                    {snapshot.autoLanternMode.active && snapshot.autoLanternMode.label ? (
-                      <span
-                        data-testid="auto-lantern-mode-label"
-                        className={`pointer-events-none text-[10px] font-medium tracking-wide ${
-                          snapshot.autoLanternMode.mode === 'memory'
-                            ? 'text-[#ede0c8]'
-                            : snapshot.autoLanternMode.mode === 'trace'
-                              ? 'text-[#fbbf24]'
-                              : 'text-[#d9c39b]'
-                        }`}
-                      >
-                        {snapshot.autoLanternMode.label}
-                      </span>
-                    ) : (
-                      <span className="pointer-events-none text-[10px] text-[#9bb4c5]">
-                        Sağ alanı sürükle: kamera
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="lantern-toggle-button"
-                      aria-label={snapshot.lanternOn ? 'Anı Fenerini cebe koy' : 'Anı Fenerini cepten çıkar'}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        suppressNextLanternClickRef.current = false;
-                        lanternGestureRef.current = {
-                          pointerId: e.pointerId,
-                          startX: e.clientX,
-                          startY: e.clientY,
-                          startMs: performance.now(),
-                        };
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        const g = lanternGestureRef.current;
-                        if (!g || g.pointerId !== e.pointerId) return;
-                        lanternGestureRef.current = null;
-                        suppressNextLanternClickRef.current = true;
-                        const gesture = classifyLanternButtonGesture({
-                          dx: e.clientX - g.startX,
-                          dy: e.clientY - g.startY,
-                          durationMs: performance.now() - g.startMs,
-                        });
-                        if (gesture === 'toggle_lantern') {
-                          onToggleLantern();
-                        }
-                      }}
-                      onPointerCancel={(e) => {
-                        if (lanternGestureRef.current?.pointerId === e.pointerId) {
-                          lanternGestureRef.current = null;
-                          suppressNextLanternClickRef.current = true;
-                        }
-                      }}
-                      onLostPointerCapture={() => {
-                        lanternGestureRef.current = null;
-                      }}
-                      onClick={() => {
-                        if (suppressNextLanternClickRef.current) {
-                          suppressNextLanternClickRef.current = false;
-                          return;
-                        }
-                        onToggleLantern();
-                      }}
-                      className={`flex min-h-[44px] touch-none select-none items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
-                        snapshot.lanternOn
-                          ? 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
-                          : 'border-[#5a7d91] bg-[#163142]/92 text-[#d5e4ed] hover:border-[#fbbf24]'
-                      }`}
-                    >
-                      {snapshot.lanternOn ? (
-                        <LightbulbOff className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <Lightbulb className="h-4 w-4 shrink-0 text-[#fbbf24]" />
+                    {!snapshot.melahatHaven.dialogueOpen &&
+                      !snapshot.humanMemory.dialogueOpen &&
+                      snapshot.melahatHaven.nearDoor &&
+                      !snapshot.melahatHaven.resting && (
+                        <button
+                          type="button"
+                          data-testid="melahat-door-button"
+                          onClick={onToggleMelahatDoor}
+                          className="flex min-h-[48px] min-w-[48px] items-center justify-center gap-2 rounded-lg border border-[#4c697a] bg-[#0f2230]/94 px-3.5 text-sm font-medium text-[#e1eaf0] transition-colors hover:border-[#fbbf24]/80 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+                        >
+                          {snapshot.melahatHaven.doorOpen ? (
+                            <DoorClosed className="h-4 w-4 shrink-0 text-[#f3dca0]" />
+                          ) : (
+                            <DoorOpen className="h-4 w-4 shrink-0 text-[#f3dca0]" />
+                          )}
+                          <span>{snapshot.melahatHaven.doorOpen ? 'Kapıyı kapat' : 'Kapıyı aç'}</span>
+                        </button>
                       )}
-                      <span>{snapshot.lanternOn ? 'Cebe koy' : 'Feneri çıkar'}</span>
-                    </button>
+                    {!snapshot.melahatHaven.dialogueOpen &&
+                      !snapshot.humanMemory.dialogueOpen &&
+                      (snapshot.melahatHaven.nearDivan || snapshot.melahatHaven.resting) && (
+                        <button
+                          type="button"
+                          onClick={onToggleMelahatRest}
+                          className="flex min-h-[48px] min-w-[48px] items-center justify-center gap-2 rounded-lg border border-[#b48940]/80 bg-[#152836]/95 px-3.5 text-sm font-medium text-[#f3dca0] transition-colors hover:border-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+                        >
+                          <Sofa className="h-4 w-4 shrink-0" />
+                          <span>{snapshot.melahatHaven.resting ? 'Kalk' : 'Dinlen'}</span>
+                        </button>
+                      )}
+                    {!snapshot.melahatHaven.dialogueOpen &&
+                      !snapshot.humanMemory.dialogueOpen &&
+                      snapshot.melahatHaven.nearMelahat &&
+                      !snapshot.melahatHaven.resting && (
+                        <button
+                          type="button"
+                          onClick={onOpenMelahatDialogue}
+                          className="flex min-h-[48px] min-w-[48px] items-center justify-center gap-2 rounded-lg border border-[#b48940]/85 bg-[#162d3d]/95 px-3.5 text-sm font-semibold text-[#f3dca0] transition-colors hover:border-[#fbbf24] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+                        >
+                          <MessageSquare className="h-4 w-4 shrink-0" />
+                          <span>Konuş: Melahat</span>
+                        </button>
+                      )}
+                    {showLanternControls && (
+                      <>
+                        {snapshot.autoLanternMode.active && snapshot.autoLanternMode.label ? (
+                          <span
+                            data-testid="auto-lantern-mode-label"
+                            className={`pointer-events-none text-[10px] font-medium tracking-wide ${
+                              snapshot.autoLanternMode.mode === 'memory'
+                                ? 'text-[#ede0c8]'
+                                : snapshot.autoLanternMode.mode === 'trace'
+                                  ? 'text-[#fbbf24]'
+                                  : 'text-[#d9c39b]'
+                            }`}
+                          >
+                            {snapshot.autoLanternMode.label}
+                          </span>
+                        ) : (
+                          <span className="pointer-events-none text-[10px] text-[#9bb4c5]">
+                            Sağ alanı sürükle: kamera
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="lantern-toggle-button"
+                          aria-label={snapshot.lanternOn ? 'Anı Fenerini cebe koy' : 'Anı Fenerini cepten çıkar'}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            suppressNextLanternClickRef.current = false;
+                            lanternGestureRef.current = {
+                              pointerId: e.pointerId,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              startMs: performance.now(),
+                            };
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            const g = lanternGestureRef.current;
+                            if (!g || g.pointerId !== e.pointerId) return;
+                            lanternGestureRef.current = null;
+                            suppressNextLanternClickRef.current = true;
+                            const gesture = classifyLanternButtonGesture({
+                              dx: e.clientX - g.startX,
+                              dy: e.clientY - g.startY,
+                              durationMs: performance.now() - g.startMs,
+                            });
+                            if (gesture === 'toggle_lantern') {
+                              onToggleLantern();
+                            }
+                          }}
+                          onPointerCancel={(e) => {
+                            if (lanternGestureRef.current?.pointerId === e.pointerId) {
+                              lanternGestureRef.current = null;
+                              suppressNextLanternClickRef.current = true;
+                            }
+                          }}
+                          onLostPointerCapture={() => {
+                            lanternGestureRef.current = null;
+                          }}
+                          onClick={() => {
+                            if (suppressNextLanternClickRef.current) {
+                              suppressNextLanternClickRef.current = false;
+                              return;
+                            }
+                            onToggleLantern();
+                          }}
+                          className={`flex min-h-[48px] min-w-[48px] touch-none select-none items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
+                            snapshot.lanternOn
+                              ? 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
+                              : 'border-[#5a7d91] bg-[#163142]/92 text-[#d5e4ed] hover:border-[#fbbf24]'
+                          }`}
+                        >
+                          {snapshot.lanternOn ? (
+                            <LightbulbOff className="h-4 w-4 shrink-0" />
+                          ) : (
+                            <Lightbulb className="h-4 w-4 shrink-0 text-[#fbbf24]" />
+                          )}
+                          <span>{snapshot.lanternOn ? 'Cebe koy' : 'Feneri çıkar'}</span>
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={!snapshot.lanternOn}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onLanternFocus(true);
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        onLanternFocus(false);
-                      }}
-                      onPointerLeave={() => onLanternFocus(false)}
-                      onPointerCancel={() => onLanternFocus(false)}
-                      className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
-                        !snapshot.lanternOn
-                          ? 'cursor-not-allowed border-[#243947] bg-[#0e1e29]/85 text-[#6d8798]'
-                          : snapshot.lanternFocused
-                            ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
-                            : 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
-                      }`}
-                    >
-                      <Flame className="h-4 w-4 shrink-0" />
-                      <span>{snapshot.lanternFocused ? 'Fener güçlü' : 'Feneri büyüt'}</span>
-                    </button>
+                        <button
+                          type="button"
+                          disabled={!snapshot.lanternOn}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            onLanternFocus(true);
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            onLanternFocus(false);
+                          }}
+                          onPointerLeave={() => onLanternFocus(false)}
+                          onPointerCancel={() => onLanternFocus(false)}
+                          className={`flex min-h-[48px] min-w-[48px] items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] ${
+                            !snapshot.lanternOn
+                              ? 'cursor-not-allowed border-[#243947] bg-[#0e1e29]/85 text-[#6d8798]'
+                              : snapshot.lanternFocused
+                                ? 'border-[#fbbf24] bg-[#f59e0b] text-[#111921]'
+                                : 'border-[#335064] bg-[#0e202c]/90 text-[#e7eef3] hover:border-[#f59e0b]/70'
+                          }`}
+                        >
+                          <Flame className="h-4 w-4 shrink-0" />
+                          <span>{snapshot.lanternFocused ? 'Fener güçlü' : 'Feneri büyüt'}</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

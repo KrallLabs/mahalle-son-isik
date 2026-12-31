@@ -519,11 +519,11 @@ export function createMelahatTwoStoryHouse(
     }
   }
   const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.26, 10), clayRoofMat);
-  pot.position.set(w * 0.5 + 0.28, 0.13, 1.32);
+  pot.position.set(w * 0.5 + 0.28, 0.13, 1.62);
   groundEast.add(pot);
   const foliage = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 7), new THREE.MeshStandardMaterial({ color: '#334d39', roughness: 0.92 }));
   foliage.scale.set(1, 0.85, 1);
-  foliage.position.set(w * 0.5 + 0.28, 0.34, 1.32);
+  foliage.position.set(w * 0.5 + 0.28, 0.34, 1.62);
   groundEast.add(foliage);
 
   // Ground-floor rain-streaked warm windows attached to their wall groups
@@ -609,8 +609,8 @@ export function createMelahatTwoStoryHouse(
     }
     group.add(cg);
   };
-  addChair(dTableX - 0.18, dTableZ + 0.42, Math.PI);
-  addChair(dTableX + 0.38, dTableZ - 0.42, 0);
+  addChair(dTableX - 0.18, dTableZ + 0.22, Math.PI);
+  addChair(dTableX + 0.38, dTableZ - 0.22, 0);
 
   // Everyday tableware + dining table brass oil lamp
   const teapot = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), ceramicMat);

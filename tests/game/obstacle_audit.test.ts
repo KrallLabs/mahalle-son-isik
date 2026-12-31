@@ -308,3 +308,129 @@ test('obstacle_audit: spawn points are unobstructed and all objectives/doors/int
     'unreachable Melahat stair foot',
   );
 });
+
+test('obstacle_audit: Melahat dining chairs fit inside table collider and porch pot clears entryway', () => {
+  const tableCollider = WORLD_OBSTACLES.find((o) => o.id === 'house_south_dining_table')!.collider;
+  const tableCenterZ = (tableCollider.minZ + tableCollider.maxZ) * 0.5;
+  const localMinZ = tableCollider.minZ - MELAHAT_HOUSE_CENTER.z;
+  const localMaxZ = tableCollider.maxZ - MELAHAT_HOUSE_CENTER.z;
+
+  // Chairs tucked under dining table at dTableZ +/- 0.22 (seat depth 0.38 -> +/-0.19, back outer edge +/-0.195)
+  const localTableZ = tableCenterZ - MELAHAT_HOUSE_CENTER.z;
+  const southChairOuterZ = localTableZ + 0.22 + 0.195;
+  const northChairOuterZ = localTableZ - 0.22 - 0.195;
+  assert.ok(
+    southChairOuterZ <= localMaxZ + 1e-6,
+    `south chair protrudes outside table collider: ${southChairOuterZ} > ${localMaxZ}`,
+  );
+  assert.ok(
+    northChairOuterZ >= localMinZ - 1e-6,
+    `north chair protrudes outside table collider: ${northChairOuterZ} < ${localMinZ}`,
+  );
+
+  // Porch terracotta pot sits at local z=1.62, outside the house_south entryway (world z: 10.6..13.4 -> local -1.4..+1.4)
+  const potWorldZ = MELAHAT_HOUSE_CENTER.z + 1.62;
+  const entryway = WALKABLE_ZONES.find(
+    (z) => z.id === 'house_south' && z.minX >= -10.6 && z.maxX <= -5.5,
+  )!;
+  assert.ok(
+    potWorldZ - 0.16 > entryway.maxZ,
+    `porch pot overlaps entryway zone: potMinZ=${potWorldZ - 0.16}, entryMaxZ=${entryway.maxZ}`,
+  );
+});
+
+test('obstacle_audit: all coastal trees stay strictly outside walkable zones with PLAYER_RADIUS clearance', () => {
+  // Import dynamically to keep top-level test imports concise
+  return import('../../src/game/worldLayout.ts').then(({ COASTAL_TREE_SPECS }) => {
+    assert.equal(COASTAL_TREE_SPECS.length, 12);
+    for (const [tx, tz] of COASTAL_TREE_SPECS) {
+      assert.ok(
+        !isInsideWalkableZones(tx, tz, WALKABLE_ZONES),
+        `tree (${tx}, ${tz}) center lies inside walkable zone`,
+      );
+      for (const zone of WALKABLE_ZONES) {
+        const clampedX = Math.max(zone.minX, Math.min(tx, zone.maxX));
+        const clampedZ = Math.max(zone.minZ, Math.min(tz, zone.maxZ));
+        const dist = Math.hypot(tx - clampedX, tz - clampedZ);
+        assert.ok(
+          dist >= PLAYER_RADIUS,
+          `tree (${tx}, ${tz}) is too close to zone ${zone.id}: dist=${dist.toFixed(3)} < ${PLAYER_RADIUS}`,
+        );
+      }
+    }
+  });
+});
+
+test('obstacle_audit: zero-alloc wall cutaway and camera obstruction work across all 4 houses and lighthouse', async () => {
+  const { getBuildingWallCutawayVisibility, resolveCameraObstruction, CAMERA_BLOCKER_COLLIDERS } =
+    await import('../../src/game/worldLayout.ts');
+  const buildings = [
+    ...ENTERABLE_HOUSE_SPECS.map((h) => ({ id: h.id, bounds: h.interiorBounds })),
+    {
+      id: 'lighthouse',
+      bounds: {
+        minX: LIGHTHOUSE_CENTER.x - 2.65 + 0.36,
+        maxX: LIGHTHOUSE_CENTER.x + 2.65 - 0.36,
+        minZ: LIGHTHOUSE_CENTER.z - 2.65 + 0.36,
+        maxZ: LIGHTHOUSE_CENTER.z + 2.65 - 0.36,
+      },
+    },
+  ];
+
+  for (const b of buildings) {
+    const cx = (b.bounds.minX + b.bounds.maxX) * 0.5;
+    const cz = (b.bounds.minZ + b.bounds.maxZ) * 0.5;
+    const player = { x: cx, z: cz };
+    const state = { north: true, south: true, east: true, west: true };
+
+    // Diagonal SE corner hides BOTH south & east walls using same mutated object reference
+    const sameRef = getBuildingWallCutawayVisibility(true, player, { x: cx + 6, z: cz + 6 }, b.bounds, state, state);
+    assert.equal(sameRef, state);
+    assert.deepEqual(state, { north: true, south: false, east: false, west: true });
+
+    // Exiting restores all 4 walls
+    getBuildingWallCutawayVisibility(false, player, { x: cx + 6, z: cz + 6 }, b.bounds, state, state);
+    assert.deepEqual(state, { north: true, south: true, east: true, west: true });
+
+    // Exterior camera behind building pulls closer instead of passing straight through walls
+    const blocked = resolveCameraObstruction(
+      { x: b.bounds.maxX + 1.5, z: cz },
+      { x: b.bounds.minX - 6.0, y: 4.5, z: cz },
+      CAMERA_BLOCKER_COLLIDERS,
+    );
+    assert.ok(blocked.x > b.bounds.minX - 6.0, `${b.id}: camera should pull forward when obstructed`);
+  }
+});
+
+test('obstacle_audit: Melahat door button is reachable from both sides and resume dt clamps safely', async () => {
+  const { isNearMelahatDoor } = await import('../../src/game/melahatHouse.ts');
+  const { MAX_FRAME_DELTA_SEC, MOVE_SPEED, movementStepForFrame } = await import(
+    '../../src/game/simulation.ts'
+  );
+
+  const doorZ = MELAHAT_HOUSE_CENTER.z;
+  // Reachable outside (east porch) and inside (west interior) on floor 0; hidden on floor 1
+  assert.equal(isNearMelahatDoor(MELAHAT_DOOR_COLLIDER.maxX + 1.2, doorZ, 0), true);
+  assert.equal(isNearMelahatDoor(MELAHAT_DOOR_COLLIDER.minX - 1.2, doorZ, 0), true);
+  assert.equal(isNearMelahatDoor(MELAHAT_DOOR_COLLIDER.minX - 1.2, doorZ, 1), false);
+
+  // Huge delta after app backgrounding clamps strictly to MAX_FRAME_DELTA_SEC
+  const clampedStep = movementStepForFrame({ x: 1, y: 0 }, MOVE_SPEED, 60.0);
+  const maxAllowed = MOVE_SPEED * MAX_FRAME_DELTA_SEC;
+  assert.ok(
+    Math.hypot(clampedStep.dx, clampedStep.dz) <= maxAllowed + 1e-6,
+    `post-resume step exceeded MAX_FRAME_DELTA_SEC cap: ${Math.hypot(clampedStep.dx, clampedStep.dz)} > ${maxAllowed}`,
+  );
+  // Attempting to move through closed door with a huge clamped delta still never tunnels
+  const closed = getActiveCollidersForMelahatFloor(WORLD_COLLIDERS, 0, false, true);
+  const start = { x: MELAHAT_DOOR_COLLIDER.maxX + PLAYER_RADIUS + 0.08, z: doorZ };
+  const after = stepInWorld(
+    start,
+    { x: start.x - clampedStep.dx, z: doorZ },
+    maxAllowed,
+    closed as AabbCollider[],
+    WALKABLE_ZONES,
+    PLAYER_RADIUS,
+  );
+  assert.ok(after.x >= MELAHAT_DOOR_COLLIDER.maxX + PLAYER_RADIUS - 1e-4);
+});

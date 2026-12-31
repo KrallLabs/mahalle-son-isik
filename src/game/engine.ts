@@ -184,6 +184,7 @@ import { CharacterGender, GamePhase, GameSnapshot, MoveInput, RouteNodeStatus } 
 import {
   BuildingWallVisibility,
   CAMERA_BLOCKER_COLLIDERS,
+  COASTAL_TREE_SPECS,
   ENTERABLE_HOUSE_SPECS,
   evaluateInteriorHysteresis,
   GENERATOR_POS,
@@ -223,11 +224,23 @@ interface InternalRouteNode {
   marker: CableNodeMarkerRig;
 }
 
+const DEBUG_TOOLS_ENABLED = import.meta.env.VITE_DEBUG_TOOLS === 'true';
+
 const _vecA = new THREE.Vector3();
 const _vecB = new THREE.Vector3();
 const _camTargetPos = new THREE.Vector3();
 const _camLookAt = new THREE.Vector3();
 const _currentLookAt = new THREE.Vector3();
+const _wallPlayerPos = { x: 0, z: 0 };
+const _wallCamPos = { x: 0, z: 0 };
+const _stepStartPos = { x: 0, z: 0 };
+const _stepTargetPos = { x: 0, z: 0 };
+
+const COLLIDERS_GROUND_OPEN = getActiveCollidersForMelahatFloor(WORLD_COLLIDERS, 0, false, false);
+const COLLIDERS_GROUND_CLOSED = getActiveCollidersForMelahatFloor(WORLD_COLLIDERS, 0, false, true);
+const COLLIDERS_STAIRS_OPEN = getActiveCollidersForMelahatFloor(WORLD_COLLIDERS, 0, true, false);
+const COLLIDERS_STAIRS_CLOSED = getActiveCollidersForMelahatFloor(WORLD_COLLIDERS, 0, true, true);
+const COLLIDERS_UPPER = getActiveCollidersForMelahatFloor(WORLD_COLLIDERS, 1, false, false);
 const _leafDummy = new THREE.Object3D();
 const _winDarkColor = new THREE.Color('#101d28');
 const _winWarmColor = new THREE.Color('#ffd894');
@@ -972,22 +985,8 @@ export class CoastalStreetEngine {
   }
 
   private buildTreesAndFog(): void {
-    // Stylized coastal trees placed strictly outside walkable lanes (framing expanded edges & skyline)
-    const treeSpecs: Array<[number, number, number, number]> = [
-      [-8.4, 16.5, 1.05, 1.0],
-      [-8.8, 7.8, 0.92, 2.3],
-      [-27.2, 4.8, 1.15, 3.1],
-      [-27.4, -12.5, 1.08, 4.2],
-      [-23.2, -19.8, 0.98, 5.4],
-      [-20.8, -28.0, 1.12, 6.0],
-      [-18.2, 23.2, 1.06, 6.6],
-      [-11.8, 26.8, 0.96, 7.4],
-      [6.9, -15.4, 0.88, 7.1],
-      [6.9, -26.8, 1.02, 7.9],
-      [6.7, 13.0, 0.95, 8.3],
-      [6.8, 22.8, 0.98, 9.1],
-    ];
-    for (const [x, z, scale, seed] of treeSpecs) {
+    // Stylized coastal trees placed strictly outside walkable lanes (single source of truth in worldLayout.ts)
+    for (const [x, z, scale, seed] of COASTAL_TREE_SPECS) {
       const tree = createCoastalTree(this.textures, scale, seed);
       tree.root.position.set(x, 0, z);
       this.scene.add(tree.root);
@@ -1143,7 +1142,10 @@ export class CoastalStreetEngine {
       this.clearActiveInputs();
       this.emitSnapshot(true);
     } else {
+      // Discard accumulated background delta so resuming never jumps the player or desyncs doors
       this.clock.getDelta();
+      this.melahatDoorOpenAmount = this.melahatDoorOpen ? 1 : 0;
+      this.emitSnapshot(true);
     }
   };
 
@@ -1201,9 +1203,6 @@ export class CoastalStreetEngine {
       if (!this.opening.isActive() || this.opening.isLanternFound()) {
         this.setLanternFocus(true);
       }
-    }
-    if (import.meta.env.DEV && e.code === 'KeyB') {
-      this.toggleColliderDebug();
     }
   };
 
@@ -2637,6 +2636,7 @@ export class CoastalStreetEngine {
         dialogueTotal: melahatLines.length,
       },
       inventory: inventorySnapshot,
+      debugCollidersVisible: DEBUG_TOOLS_ENABLED ? this.colliderDebugVisible : false,
     });
   }
 
@@ -2939,19 +2939,28 @@ export class CoastalStreetEngine {
         if (step.dx !== 0 || step.dz !== 0) {
           const prevX = this.playerPos.x;
           const prevZ = this.playerPos.z;
+          const onStairs = isOnMelahatStairs(prevX, prevZ);
           const doorClosed =
             !this.melahatDoorOpen &&
             this.melahatDoorOpenAmount < 0.55 &&
             !isPlayerInMelahatDoorThreshold(prevX, prevZ, PLAYER_RADIUS, 0);
-          const activeColliders = getActiveCollidersForMelahatFloor(
-            WORLD_COLLIDERS,
-            this.melahatFloor,
-            isOnMelahatStairs(prevX, prevZ),
-            doorClosed,
-          );
+          const activeColliders =
+            this.melahatFloor === 1
+              ? COLLIDERS_UPPER
+              : onStairs
+                ? doorClosed
+                  ? COLLIDERS_STAIRS_CLOSED
+                  : COLLIDERS_STAIRS_OPEN
+                : doorClosed
+                  ? COLLIDERS_GROUND_CLOSED
+                  : COLLIDERS_GROUND_OPEN;
+          _stepStartPos.x = prevX;
+          _stepStartPos.z = prevZ;
+          _stepTargetPos.x = prevX + step.dx;
+          _stepTargetPos.z = prevZ + step.dz;
           const nextPos = stepInWorld(
-            { x: prevX, z: prevZ },
-            { x: prevX + step.dx, z: prevZ + step.dz },
+            _stepStartPos,
+            _stepTargetPos,
             MAX_STEP_PER_FRAME,
             activeColliders as typeof WORLD_COLLIDERS,
             WALKABLE_ZONES,
@@ -3761,21 +3770,28 @@ export class CoastalStreetEngine {
       this.interiorPresence.set(buildingId, next);
       return next;
     };
+    _wallPlayerPos.x = px;
+    _wallPlayerPos.z = pz;
+    _wallCamPos.x = this.camera.position.x;
+    _wallCamPos.z = this.camera.position.z;
     const updateBuildingWalls = (
       buildingId: string,
       inside: boolean,
       bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
     ): BuildingWallVisibility => {
-      const prev = this.wallVisibilityState.get(buildingId);
-      const next = getBuildingWallCutawayVisibility(
+      let state = this.wallVisibilityState.get(buildingId);
+      if (!state) {
+        state = { north: true, south: true, east: true, west: true };
+        this.wallVisibilityState.set(buildingId, state);
+      }
+      return getBuildingWallCutawayVisibility(
         inside,
-        { x: px, z: pz },
-        { x: this.camera.position.x, z: this.camera.position.z },
+        _wallPlayerPos,
+        _wallCamPos,
         bounds,
-        prev,
+        state,
+        state,
       );
-      this.wallVisibilityState.set(buildingId, next);
-      return next;
     };
 
     let insideAnyBuilding = false;
@@ -3909,19 +3925,22 @@ export class CoastalStreetEngine {
         3.6,
         dt,
       );
-      const portraitDist = this.camera.aspect < 0.75 ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
-      const indoorDist = Math.min(portraitDist, 6.0);
+      const isPortrait = this.camera.aspect < 0.75;
+      const portraitDist = isPortrait ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
+      const indoorDist = isPortrait ? Math.min(portraitDist, 6.8) : Math.min(portraitDist, 6.0);
       const effectiveDist = THREE.MathUtils.lerp(portraitDist, indoorDist, this.camIndoorBlend);
-      const indoorPitch = Math.max(this.cameraPitch, 0.74);
+      const indoorPitch = Math.max(this.cameraPitch, isPortrait ? 0.78 : 0.74);
       const effectivePitch = THREE.MathUtils.lerp(this.cameraPitch, indoorPitch, this.camIndoorBlend);
+      _stepStartPos.x = this.playerPos.x;
+      _stepStartPos.z = this.playerPos.z;
       const orbitPos = computeOrbitCameraPosition(
-        { x: this.playerPos.x, z: this.playerPos.z },
+        _stepStartPos,
         { yaw: this.cameraYaw, pitch: effectivePitch },
         effectiveDist,
         this.playerPos.y + 1.45,
       );
       const obstructedPos = resolveCameraObstruction(
-        { x: this.playerPos.x, z: this.playerPos.z },
+        _stepStartPos,
         orbitPos,
         CAMERA_BLOCKER_COLLIDERS,
       );
@@ -3930,8 +3949,9 @@ export class CoastalStreetEngine {
       const desiredY = THREE.MathUtils.lerp(obstructedPos.y, orbitPos.y, this.camIndoorBlend);
       const desiredZ = THREE.MathUtils.lerp(obstructedPos.z, orbitPos.z, this.camIndoorBlend);
       _camTargetPos.set(desiredX, Math.max(this.playerPos.y + 1.0, desiredY), desiredZ);
-      const lookAhead = THREE.MathUtils.lerp(1.1, 0.45, this.camIndoorBlend);
-      const lookY = THREE.MathUtils.lerp(1.38, 1.05, this.camIndoorBlend);
+      const lookAhead = THREE.MathUtils.lerp(1.1, isPortrait ? 0.35 : 0.45, this.camIndoorBlend);
+      // On portrait phones, bias indoor look target slightly lower to lift player/door above bottom thumb controls
+      const lookY = THREE.MathUtils.lerp(1.38, isPortrait ? 0.78 : 1.05, this.camIndoorBlend);
       _camLookAt.set(
         this.playerPos.x - Math.sin(this.cameraYaw) * lookAhead,
         this.playerPos.y + lookY,
@@ -3980,8 +4000,8 @@ export class CoastalStreetEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
-  private toggleColliderDebug(): void {
-    if (!import.meta.env.DEV) return;
+  public toggleColliderDebug(): void {
+    if (!DEBUG_TOOLS_ENABLED) return;
     this.colliderDebugVisible = !this.colliderDebugVisible;
     if (this.colliderDebugVisible && !this.colliderDebugGroup) {
       const group = new THREE.Group();
@@ -4046,10 +4066,11 @@ export class CoastalStreetEngine {
     if (this.colliderDebugGroup) {
       this.colliderDebugGroup.visible = this.colliderDebugVisible;
     }
+    this.emitSnapshot(true);
   }
 
   private updateColliderDebug(): void {
-    if (!import.meta.env.DEV || !this.colliderDebugVisible || !this.colliderDebugGroup) return;
+    if (!DEBUG_TOOLS_ENABLED || !this.colliderDebugVisible || !this.colliderDebugGroup) return;
     if (this.colliderDebugPlayerRing) {
       this.colliderDebugPlayerRing.position.set(this.playerPos.x, this.playerPos.y + 0.08, this.playerPos.z);
     }
@@ -4062,12 +4083,13 @@ export class CoastalStreetEngine {
 
   private tick = (): void => {
     if (this.disposed) return;
-    const dt = Math.min(this.clock.getDelta(), MAX_FRAME_DELTA_SEC);
+    const rawDt = this.clock.getDelta();
+    const dt = Number.isFinite(rawDt) && rawDt > 0 ? Math.min(rawDt, MAX_FRAME_DELTA_SEC) : 0;
     const elapsed = this.clock.getElapsedTime();
 
     if (!this.contextLost) {
       this.updateSimulation(dt, elapsed);
-      if (import.meta.env.DEV) {
+      if (DEBUG_TOOLS_ENABLED) {
         this.updateColliderDebug();
       }
       this.renderer.render(this.scene, this.camera);

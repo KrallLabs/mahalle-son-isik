@@ -86,6 +86,7 @@ export interface GameSnapshot {
   opening: OpeningChapterSnapshot;
   melahatHaven: MelahatHavenSnapshot;
   inventory: InventorySnapshot;
+  debugCollidersVisible?: boolean;
 }
 
 export interface MelahatHavenSnapshot {

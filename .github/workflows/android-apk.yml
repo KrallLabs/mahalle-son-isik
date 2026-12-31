@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - fix/colliders
     paths:
       - 'src/**'
       - 'index.html'
@@ -57,6 +58,8 @@ jobs:
       - name: Install dependencies
         run: npm install
       - name: Build web bundle
+        env:
+          VITE_DEBUG_TOOLS: 'true'
         run: npm run build:android:web
       - name: Create Android project (if missing)
         run: |

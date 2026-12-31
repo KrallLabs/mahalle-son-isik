@@ -200,16 +200,33 @@ export function getBuildingWallCutawayVisibility(
   cameraPos: Point2D,
   buildingBounds: InteriorBounds2D,
   prev?: BuildingWallVisibility,
+  out?: BuildingWallVisibility,
 ): BuildingWallVisibility {
+  const target = out ?? { north: true, south: true, east: true, west: true };
   if (!insideBuilding) {
-    return { north: true, south: true, east: true, west: true };
+    target.north = true;
+    target.south = true;
+    target.east = true;
+    target.west = true;
+    return target;
   }
 
   const dx = cameraPos.x - playerPos.x;
   const dz = cameraPos.z - playerPos.z;
   const len = Math.hypot(dx, dz);
   if (len < 1e-4) {
-    return prev ? { ...prev } : { north: true, south: true, east: true, west: true };
+    if (prev) {
+      target.north = prev.north;
+      target.south = prev.south;
+      target.east = prev.east;
+      target.west = prev.west;
+    } else {
+      target.north = true;
+      target.south = true;
+      target.east = true;
+      target.west = true;
+    }
+    return target;
   }
 
   const dirX = dx / len;
@@ -227,12 +244,15 @@ export function getBuildingWallCutawayVisibility(
     return axisComponent < threshold;
   };
 
-  return {
-    north: evalWall(prev?.north, cameraPos.z < buildingBounds.minZ, -dirZ),
-    south: evalWall(prev?.south, cameraPos.z > buildingBounds.maxZ, dirZ),
-    west: evalWall(prev?.west, cameraPos.x < buildingBounds.minX, -dirX),
-    east: evalWall(prev?.east, cameraPos.x > buildingBounds.maxX, dirX),
-  };
+  const north = evalWall(prev?.north, cameraPos.z < buildingBounds.minZ, -dirZ);
+  const south = evalWall(prev?.south, cameraPos.z > buildingBounds.maxZ, dirZ);
+  const west = evalWall(prev?.west, cameraPos.x < buildingBounds.minX, -dirX);
+  const east = evalWall(prev?.east, cameraPos.x > buildingBounds.maxX, dirX);
+  target.north = north;
+  target.south = south;
+  target.east = east;
+  target.west = west;
+  return target;
 }
 
 export const LIGHTHOUSE_CENTER: Point2D = { x: 38.8, z: -7.2 };
@@ -413,6 +433,22 @@ export const PIER_DECK_BOLLARD_POSITIONS: ReadonlyArray<Point2D> = [
   { x: 22.4, z: -5.6 },
   { x: 31.6, z: -10.4 },
   { x: 31.6, z: -4.0 },
+];
+
+/** Single source of truth for stylized coastal trees strictly outside walkable zones. */
+export const COASTAL_TREE_SPECS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [-8.4, 15.2, 1.05, 1.0],
+  [-8.8, 7.8, 0.92, 2.3],
+  [-27.2, 4.8, 1.15, 3.1],
+  [-27.4, -12.5, 1.08, 4.2],
+  [-23.2, -19.8, 0.98, 5.4],
+  [-20.8, -28.0, 1.12, 6.0],
+  [-18.2, 23.2, 1.06, 6.6],
+  [-11.8, 26.8, 0.96, 7.4],
+  [6.9, -15.4, 0.88, 7.1],
+  [6.9, -26.8, 1.02, 7.9],
+  [6.7, 13.0, 0.95, 8.3],
+  [6.8, 22.8, 0.98, 9.1],
 ];
 
 export const PIER_LAMP_POSITIONS: Point2D[] = [
