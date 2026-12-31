@@ -44,10 +44,57 @@ export const MELAHAT_PORCH_LIGHT_POS: Point2D = { x: -10.1, z: 12.0 };
 export const MELAHAT_STOVE_LOCAL_POS = { x: 1.35, z: -2.45 };
 export const MELAHAT_FIGURE_WORLD_POS: Point2D = { x: -12.85, z: 10.35 };
 
-export const OPENING_STORM_DURATION_SEC = 6.2;
-export const OPENING_AWAKENING_DURATION_SEC = 5.0;
+export const OPENING_STORM_DURATION_SEC = 7.8;
+export const OPENING_AWAKENING_DURATION_SEC = 9.4;
 export const OPENING_MEMORY_GAP_DURATION_SEC = 3.8;
 export const OPENING_PHYSICAL_BEAT_SEC = 3.4;
+
+/**
+ * Pure human eyelid opening curve (0 = fully shut, 1 = wide open) during first-person beach awakening.
+ * Models two groggy blinks clearing salt water before focusing cleanly on the grounded taka wreck.
+ */
+export function evaluateAwakeningEyelids(progress01: number): {
+  eyelidOpen: number;
+  focusHazeIntensity: number;
+} {
+  const p = Math.max(0, Math.min(1, progress01));
+  const smoothstep = (a: number, b: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+
+  let eyelidOpen = 0;
+  if (p < 0.08) {
+    // Still unconscious on wet sand
+    eyelidOpen = 0;
+  } else if (p < 0.2) {
+    // First weak flutter half-open
+    eyelidOpen = smoothstep(0.08, 0.2, p) * 0.42;
+  } else if (p < 0.26) {
+    // Heavy slow blink shut
+    eyelidOpen = 0.42 * (1 - smoothstep(0.2, 0.26, p)) + 0.05 * smoothstep(0.2, 0.26, p);
+  } else if (p < 0.37) {
+    // Eyes struggle open wider while pushing up onto forearm
+    eyelidOpen = 0.05 + smoothstep(0.26, 0.37, p) * 0.65;
+  } else if (p < 0.42) {
+    // Quick instinctive blink clearing salt spray
+    eyelidOpen = 0.7 * (1 - smoothstep(0.37, 0.4, p)) + 0.14 * smoothstep(0.37, 0.4, p);
+    if (p >= 0.4) {
+      eyelidOpen = 0.14 + smoothstep(0.4, 0.42, p) * 0.72;
+    }
+  } else if (p < 0.56) {
+    // Eyes settle open cleanly to spot the grounded taka wreck
+    eyelidOpen = 0.86 + smoothstep(0.42, 0.56, p) * 0.14;
+  } else {
+    eyelidOpen = 1.0;
+  }
+
+  // Groggy salt-water haze fades in inverse proportion to wakefulness
+  const wakeClear = smoothstep(0.12, 0.62, p);
+  const focusHazeIntensity = Math.max(0, Math.min(1, (1 - wakeClear) * 0.85));
+
+  return { eyelidOpen, focusHazeIntensity };
+}
 
 export interface OpeningChapterSnapshot {
   active: boolean;
@@ -56,8 +103,12 @@ export interface OpeningChapterSnapshot {
   stageIndex: number; // 1..8
   stageTitle: string;
   stageCaption: string | null;
-  /** 0..1 screen darkness / eye-blink veil (1 = closed eyes / storm flash fade) */
+  /** 0..1 screen darkness / blackout veil (1 = deep blackout between storm & awakening) */
   screenVeilOpacity: number;
+  /** 0..1 natural human eyelid opening (0 = shut eyelids, 1 = wide open) */
+  eyelidOpen: number;
+  /** 0..1 soft salt-water / groggy peripheral haze (zero backdrop-filter) */
+  focusHazeIntensity: number;
   /** 0..1 subtle lightning glint intensity during storm stage */
   lightningFlash: number;
   /** 0..1 memory-gap edge haze intensity */
@@ -114,6 +165,8 @@ export class OpeningChapterController {
   private hearthAudioLevel = 0.0;
   private beaconGlowLevel = 0.25;
   private screenVeilOpacity = 0.0;
+  private eyelidOpen = 1.0;
+  private focusHazeIntensity = 0.0;
   private lightningFlash = 0.0;
   private memoryHazeIntensity = 0.0;
   private canPickUpLantern = false;
@@ -132,8 +185,10 @@ export class OpeningChapterController {
     this.speedFactor = 0.56;
     this.stormAudioLevel = 1.0;
     this.hearthAudioLevel = 0.0;
-    this.beaconGlowLevel = 0.15;
+    this.beaconGlowLevel = 0.12;
     this.screenVeilOpacity = 0.85;
+    this.eyelidOpen = 1.0;
+    this.focusHazeIntensity = 0.0;
     this.lightningFlash = 0.0;
     this.memoryHazeIntensity = 0.0;
     this.canPickUpLantern = false;
@@ -154,6 +209,8 @@ export class OpeningChapterController {
     this.hearthAudioLevel = 0.0;
     this.beaconGlowLevel = 0.45;
     this.screenVeilOpacity = 0.0;
+    this.eyelidOpen = 1.0;
+    this.focusHazeIntensity = 0.0;
     this.lightningFlash = 0.0;
     this.memoryHazeIntensity = 0.0;
     this.canPickUpLantern = false;
@@ -191,9 +248,11 @@ export class OpeningChapterController {
     if (this.stage === 'storm' || this.stage === 'awakening') {
       this.stage = 'memory_gap';
       this.stageElapsed = 0;
-      this.screenVeilOpacity = 0.18;
+      this.screenVeilOpacity = 0.14;
+      this.eyelidOpen = 1.0;
+      this.focusHazeIntensity = 0.0;
       this.lightningFlash = 0;
-      this.memoryHazeIntensity = 0.72;
+      this.memoryHazeIntensity = 0.65;
       this.stormAudioLevel = 0.72;
       this.beaconGlowLevel = 0.42;
       return true;
@@ -232,6 +291,8 @@ export class OpeningChapterController {
     this.coldIntensity = 0.0;
     this.speedFactor = 1.0;
     this.screenVeilOpacity = 0.0;
+    this.eyelidOpen = 1.0;
+    this.focusHazeIntensity = 0.0;
     this.memoryHazeIntensity = 0.0;
     this.lightningFlash = 0.0;
     return true;
@@ -271,19 +332,25 @@ export class OpeningChapterController {
     // State transitions following the exact 8-stage narrative arc
     if (this.stage === 'storm') {
       const p = Math.min(1, this.stageElapsed / OPENING_STORM_DURATION_SEC);
-      // Opening fade in from dark -> intense storm -> sudden quiet black cut at end
-      if (p < 0.14) {
-        this.screenVeilOpacity = 1 - p / 0.14;
-      } else if (p > 0.82) {
-        this.screenVeilOpacity = (p - 0.82) / 0.18;
+      // Open-sea storm fade-in -> wave battle -> deep blackout (1.0) masking seamless shore swap
+      if (p < 0.16) {
+        this.screenVeilOpacity = 0.92 * (1 - p / 0.16);
+      } else if (p >= 0.8) {
+        const fade = (p - 0.8) / 0.2;
+        this.screenVeilOpacity = Math.min(1, fade * fade * (3 - 2 * fade));
       } else {
         this.screenVeilOpacity = 0.0;
       }
-      // Two brief distant lightning pulses in storm sky
-      const flashA = Math.exp(-Math.pow((p - 0.34) * 28, 2));
-      const flashB = Math.exp(-Math.pow((p - 0.66) * 24, 2)) * 0.85;
-      this.lightningFlash = Math.min(1, flashA + flashB);
-      this.stormAudioLevel = p > 0.86 ? 1 - (p - 0.86) * 4.5 : 1.0;
+      this.eyelidOpen = 1.0;
+      this.focusHazeIntensity = p >= 0.8 ? (p - 0.8) / 0.2 * 0.45 : 0.0;
+      // Distant lightning illuminates the pitching 20 m taka silhouette during open-sea struggle
+      const flashA = Math.exp(-Math.pow((p - 0.34) * 28, 2)) * 0.56;
+      const flashB = Math.exp(-Math.pow((p - 0.62) * 24, 2)) * 0.68;
+      const flashC = Math.exp(-Math.pow((p - 0.78) * 26, 2)) * 0.48;
+      this.lightningFlash = Math.min(0.75, flashA + flashB + flashC);
+      // Roaring sea peaks during wave struggle then muffles under darkness
+      this.stormAudioLevel =
+        p < 0.76 ? 0.92 + Math.sin(p * Math.PI) * 0.08 : 1.0 - ((p - 0.76) / 0.24) * 0.62;
       this.hearthAudioLevel = 0;
       this.coldIntensity = 1.0;
       this.speedFactor = 0.56;
@@ -294,6 +361,8 @@ export class OpeningChapterController {
         this.stage = 'awakening';
         this.stageElapsed = 0;
         this.screenVeilOpacity = 1.0;
+        this.eyelidOpen = 0.0;
+        this.focusHazeIntensity = 0.85;
         this.lightningFlash = 0;
       }
       return;
@@ -301,35 +370,35 @@ export class OpeningChapterController {
 
     if (this.stage === 'awakening') {
       const p = Math.min(1, this.stageElapsed / OPENING_AWAKENING_DURATION_SEC);
-      // Realistic slow double-blink eye opening on the wet shore
-      if (p < 0.32) {
-        this.screenVeilOpacity = 1 - (p / 0.32) * 0.62;
-      } else if (p < 0.44) {
-        this.screenVeilOpacity = 0.38 + ((p - 0.32) / 0.12) * 0.45;
-      } else if (p < 0.72) {
-        this.screenVeilOpacity = 0.83 - ((p - 0.44) / 0.28) * 0.83;
-      } else {
-        this.screenVeilOpacity = 0;
-      }
+      // First-person blackout lifts quickly as human eyelids begin to flutter open on wet sand
+      this.screenVeilOpacity = p < 0.14 ? Math.max(0, 1 - p / 0.14) : 0;
+      const eyes = evaluateAwakeningEyelids(p);
+      this.eyelidOpen = eyes.eyelidOpen;
+      this.focusHazeIntensity = eyes.focusHazeIntensity;
       this.lightningFlash = 0;
-      this.stormAudioLevel = 0.62 + (1 - p) * 0.18;
+      // Muffled unconscious surf opens up clearly as player breathes and stands up
+      this.stormAudioLevel = p < 0.25 ? 0.38 + (p / 0.25) * 0.26 : 0.64 + (p - 0.25) * 0.06;
       this.hearthAudioLevel = 0;
-      this.coldIntensity = 0.96;
+      this.coldIntensity = 0.98;
       this.speedFactor = 0.56;
-      this.beaconGlowLevel = 0.28 + p * 0.14;
-      this.memoryHazeIntensity = 0.25 + p * 0.3;
+      this.beaconGlowLevel = 0.24 + p * 0.18;
+      this.memoryHazeIntensity = p < 0.52 ? 0.16 : 0.16 + ((p - 0.52) / 0.48) * 0.36;
 
       if (this.stageElapsed >= OPENING_AWAKENING_DURATION_SEC) {
         this.stage = 'memory_gap';
         this.stageElapsed = 0;
         this.screenVeilOpacity = 0;
-        this.memoryHazeIntensity = 0.68;
+        this.eyelidOpen = 1.0;
+        this.focusHazeIntensity = 0.0;
+        this.memoryHazeIntensity = 0.58;
       }
       return;
     }
 
     // Playable stages (player keeps uninterrupted control!)
     this.lightningFlash = 0;
+    this.eyelidOpen = 1.0;
+    this.focusHazeIntensity = Math.max(0, this.focusHazeIntensity - dt * 1.4);
     this.screenVeilOpacity = Math.max(0, this.screenVeilOpacity - dt * 1.4);
 
     if (this.stage === 'memory_gap') {
@@ -439,10 +508,17 @@ export class OpeningChapterController {
   private resolveCaption(): string | null {
     if (!this.active) return null;
     switch (this.stage) {
-      case 'storm':
-        return 'Deniz… rüzgâr… sonra sessizlik.';
-      case 'awakening':
-        return 'Kıyıya vuran soğuk su ve tuz kokusu.';
+      case 'storm': {
+        const p = Math.min(1, this.stageElapsed / OPENING_STORM_DURATION_SEC);
+        if (p < 0.34) return 'Açık denizde fırtına… dalgalar yükseliyor.';
+        if (p < 0.8) return 'Taka dev dalgalarla boğuşuyor…';
+        return 'Sonra soğuk bir karanlık…';
+      }
+      case 'awakening': {
+        const p = Math.min(1, this.stageElapsed / OPENING_AWAKENING_DURATION_SEC);
+        if (p < 0.48) return 'Tuzlu su… nefes almak zor. Kumsalda gözlerin aralanıyor.';
+        return 'Kayalıklarda… o büyük taka enkazı.';
+      }
       case 'memory_gap':
         return 'Tekneye ve bu kıyıya dair hiçbir anı yok.';
       case 'physical_state':
@@ -452,7 +528,7 @@ export class OpeningChapterController {
       case 'discover_traces':
         return 'Islak taşlarda soluk izler beliriyor; ne anlama geldikleri belirsiz.';
       case 'follow_light':
-        return 'Karşıda, soğuk geceden ayrı duran sıcak bir ev ışığı yanıyor.';
+        return 'Patika yolun ucunda, soğuk geceden ayrı duran sıcak bir ev ışığı yanıyor.';
       case 'safe_haven':
         return null;
     }
@@ -468,6 +544,8 @@ export class OpeningChapterController {
       stageTitle: OPENING_STAGE_TITLES[this.stage],
       stageCaption: this.resolveCaption(),
       screenVeilOpacity: this.screenVeilOpacity,
+      eyelidOpen: this.eyelidOpen,
+      focusHazeIntensity: this.focusHazeIntensity,
       lightningFlash: this.lightningFlash,
       memoryHazeIntensity: this.memoryHazeIntensity,
       coldIntensity: this.coldIntensity,

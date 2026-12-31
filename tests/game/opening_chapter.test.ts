@@ -3,6 +3,7 @@ import test from 'node:test';
 import { FIELD_NOTEBOOK_ENTRY_DEFS } from '../../src/game/fieldNotebook';
 import { createInitialGeneratorPuzzleState } from '../../src/game/generatorPuzzle';
 import {
+  evaluateAwakeningEyelids,
   MELAHAT_FIGURE_WORLD_POS,
   MELAHAT_HOUSE_ID,
   MELAHAT_PORCH_LIGHT_POS,
@@ -285,4 +286,39 @@ test('puzzleStorage_openingCompletedFieldIsBackwardCompatible', () => {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('openingChapter_stormBlackoutAndHumanEyelidBlinksSequence', () => {
+  const shut = evaluateAwakeningEyelids(0.02);
+  const flutter = evaluateAwakeningEyelids(0.19);
+  const blinkShut = evaluateAwakeningEyelids(0.26);
+  const awake = evaluateAwakeningEyelids(0.7);
+  assert.equal(shut.eyelidOpen, 0);
+  assert.ok(flutter.eyelidOpen > 0.3);
+  assert.ok(blinkShut.eyelidOpen < flutter.eyelidOpen, 'heavy blink should close eyelids briefly');
+  assert.equal(awake.eyelidOpen, 1.0);
+  assert.equal(awake.focusHazeIntensity, 0.0);
+
+  const c = new OpeningChapterController();
+  c.startFresh();
+  // End of storm fades cleanly to blackout so taka swaps unseen
+  advanceOpening(c, OPENING_STORM_DURATION_SEC - 0.05);
+  assert.ok(c.toSnapshot().screenVeilOpacity > 0.9, 'storm should end in blackout fade');
+  assert.match(c.toSnapshot().stageCaption ?? '', /karanlık/i);
+
+  // Transition into first-person awakening starts with eyes closed
+  advanceOpening(c, 0.15);
+  assert.equal(c.toSnapshot().stage, 'awakening');
+  assert.equal(c.toSnapshot().eyelidOpen, 0);
+
+  // Mid-late awakening focuses caption on noticing the grounded taka wreck
+  advanceOpening(c, OPENING_AWAKENING_DURATION_SEC * 0.62);
+  assert.match(c.toSnapshot().stageCaption ?? '', /taka enkazı/i);
+  assert.equal(c.toSnapshot().eyelidOpen, 1.0);
+
+  // Skip cleanly restores eyelids & clears haze
+  c.skipIntroBeat();
+  assert.equal(c.toSnapshot().eyelidOpen, 1.0);
+  assert.equal(c.toSnapshot().focusHazeIntensity, 0.0);
+  assert.equal(c.hasPlayerControl(), true);
 });

@@ -291,6 +291,36 @@ export class CoastalAudio {
     oscB.stop(now + 0.26);
   }
 
+  /** Faint distant coastal seagull call echoing across the bay after the storm subsides. */
+  playDistantGullSoft(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const triggerCry = (offset: number, startHz: number, peakHz: number, endHz: number, dur: number, peakGain: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + offset;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(startHz, t);
+      osc.frequency.exponentialRampToValueAtTime(peakHz, t + dur * 0.28);
+      osc.frequency.exponentialRampToValueAtTime(endHz, t + dur);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime((startHz + peakHz) * 0.5, t);
+      filter.Q.value = 3.2;
+      gain.gain.setValueAtTime(0.0008, t);
+      gain.gain.linearRampToValueAtTime(peakGain, t + dur * 0.2);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + dur + 0.04);
+    };
+    triggerCry(0, 1480 + Math.random() * 140, 1860 + Math.random() * 180, 1260, 0.56, 0.018);
+    triggerCry(0.66, 1340 + Math.random() * 120, 1620 + Math.random() * 120, 1140, 0.42, 0.011);
+  }
+
   playBreathSoft(gainScale = 1): void {
     if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
     const scale = Math.max(0.15, Math.min(1, gainScale));
@@ -317,6 +347,52 @@ export class CoastalAudio {
     gain.connect(this.masterGain);
     src.start(now);
     src.stop(now + 0.55);
+  }
+
+  /** Weak involuntary human wake-up inhale followed by a slow tired exhale on the wet beach. */
+  playAwakeningGaspSoft(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    const triggerBreath = (
+      offset: number,
+      duration: number,
+      startHz: number,
+      endHz: number,
+      peak: number,
+    ) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + offset;
+      const len = Math.max(128, Math.floor(this.ctx.sampleRate * duration));
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        last = (last + 0.14 * w) / 1.14;
+        data[i] = last * 1.9;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(startHz, t);
+      filter.frequency.exponentialRampToValueAtTime(endHz, t + duration * 0.9);
+      filter.Q.value = 1.9;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(peak, t + duration * 0.28);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      src.start(t);
+      src.stop(t + duration + 0.04);
+    };
+
+    // Short sharp gasp of cold air -> slight pause -> shaky exhale
+    triggerBreath(0.0, 0.42, 320, 680, 0.072);
+    triggerBreath(0.62, 0.88, 520, 210, 0.052);
   }
 
   playDoorToggle(opening: boolean): void {

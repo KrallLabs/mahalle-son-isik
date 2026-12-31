@@ -323,6 +323,41 @@ export const GameHud: React.FC<GameHudProps> = ({
           }}
         />
       )}
+      {isOpeningActive && opening.focusHazeIntensity > 0.02 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-15"
+          style={{
+            background:
+              'radial-gradient(ellipse at 50% 48%, rgba(15, 29, 39, 0.14) 18%, rgba(5, 13, 20, 0.68) 68%, rgba(3, 8, 13, 0.94) 100%)',
+            opacity: Math.min(1, opening.focusHazeIntensity),
+          }}
+        />
+      )}
+      {isOpeningActive && opening.eyelidOpen < 0.995 && (
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-15 overflow-hidden">
+          <div
+            className="absolute left-[-12%] right-[-12%] top-0 h-[56%]"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(2, 6, 10, 1) 76%, rgba(3, 8, 13, 0.92) 89%, rgba(3, 8, 13, 0) 100%)',
+              borderRadius: '0 0 50% 50% / 0 0 22% 22%',
+              transform: `translateY(${(-Math.max(0, Math.min(1, opening.eyelidOpen)) * 100).toFixed(2)}%)`,
+              willChange: 'transform',
+            }}
+          />
+          <div
+            className="absolute bottom-0 left-[-12%] right-[-12%] h-[56%]"
+            style={{
+              background:
+                'linear-gradient(0deg, rgba(2, 6, 10, 1) 76%, rgba(3, 8, 13, 0.92) 89%, rgba(3, 8, 13, 0) 100%)',
+              borderRadius: '50% 50% 0 0 / 22% 22% 0 0',
+              transform: `translateY(${(Math.max(0, Math.min(1, opening.eyelidOpen)) * 100).toFixed(2)}%)`,
+              willChange: 'transform',
+            }}
+          />
+        </div>
+      )}
       {isOpeningActive && opening.lightningFlash > 0.02 && (
         <div
           aria-hidden="true"

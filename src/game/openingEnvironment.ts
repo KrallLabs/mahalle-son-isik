@@ -36,6 +36,26 @@ export const OPENING_COASTAL_PATH_END: Point2D = {
   z: MELAHAT_HOUSE_CENTER.z,
 };
 
+/** Sandy beach cove bounds enclosing the awakening spot and shore approach to the 20 m taka wreck. */
+export const COASTAL_BEACH_BOUNDS = {
+  minX: -1.4,
+  maxX: 5.8,
+  minZ: -1.6,
+  maxZ: 18.8,
+} as const;
+
+/** Continuous winding footpath centerline leading from the sandy beach awakening spot to Melahat's porch steps. */
+export const COASTAL_FOOTPATH_WAYPOINTS: readonly Point2D[] = [
+  OPENING_WAKE_POS,
+  { x: 1.05, z: 8.15 },
+  { x: -0.45, z: 9.35 },
+  { x: -2.05, z: 10.75 },
+  { x: -3.85, z: 11.82 },
+  { x: -5.55, z: 12.35 },
+  { x: -7.45, z: 12.18 },
+  OPENING_COASTAL_PATH_END,
+] as const;
+
 /** Continuous single-world manifest linking all 5 opening locations with zero loading screens. */
 export const OPENING_ZONE_MANIFEST: readonly OpeningZoneManifestEntry[] = [
   {
@@ -164,6 +184,227 @@ export function evaluateStormBoatPose(progress01: number, elapsedSec: number): S
     rotZ: clampedSink * 0.26 + rollFromWave,
     waterFill: Math.min(1, 0.18 + p * 0.85),
     sinkProgress: clampedSink,
+  };
+}
+
+export interface StormOpenSeaCameraPose {
+  posX: number;
+  posY: number;
+  posZ: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  /** Subtle wave-driven horizon roll in radians */
+  rollRad: number;
+  /** Subtle lens breathing offset in degrees */
+  fovOffsetDeg: number;
+  subBeat: 'open_sea' | 'wave_struggle' | 'blackout';
+}
+
+/**
+ * Directed 3-beat open-sea storm camera framing the 20 m Karadeniz taka battling towering waves
+ * before dipping smoothly into total blackness ahead of the first-person beach awakening.
+ */
+export function evaluateStormOpenSeaCamera(
+  progress01: number,
+  elapsedSec: number,
+  isPortrait: boolean,
+  boatPose: StormBoatPose,
+): StormOpenSeaCameraPose {
+  const p = Math.max(0, Math.min(1, progress01));
+  const smooth = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  };
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const pull = isPortrait ? 5.2 : 0;
+
+  let subBeat: StormOpenSeaCameraPose['subBeat'] = 'open_sea';
+  if (p >= 0.8) subBeat = 'blackout';
+  else if (p >= 0.34) subBeat = 'wave_struggle';
+
+  // Wide stormy establishing arc (0..0.34) -> wave-level battle close-up (0.34..0.80) -> heavy plunge (0.80..1.0)
+  const driftA = smooth(p / 0.42);
+  const closeB = smooth((p - 0.34) / 0.48);
+  const plungeC = smooth((p - 0.78) / 0.22);
+
+  const seaBob = Math.sin(elapsedSec * 1.45) * 0.28 + Math.cos(elapsedSec * 2.1) * 0.12;
+  const impactShake =
+    subBeat === 'wave_struggle'
+      ? Math.sin(elapsedSec * 13.0) * 0.08 * Math.sin(p * Math.PI * 3)
+      : 0;
+
+  const baseX = lerp(41.5 + pull, 34.0 + pull * 0.75, driftA);
+  const posX = lerp(baseX, boatPose.x + 12.2 + pull * 0.45, closeB) - plungeC * 2.6 + impactShake;
+  const baseY = lerp(6.8, 4.9, driftA);
+  const posY = lerp(baseY, 3.05 + seaBob * 0.65, closeB) - plungeC * 1.45;
+  const baseZ = lerp(28.5 + pull, 23.0 + pull * 0.65, driftA);
+  const posZ = lerp(baseZ, boatPose.z + 11.4 + pull * 0.45, closeB) - plungeC * 1.8;
+
+  const lookX = lerp(boatPose.x + 1.2, boatPose.x, closeB);
+  const lookY = lerp(boatPose.y + 2.8, boatPose.y + 2.1 - plungeC * 0.9, closeB);
+  const lookZ = lerp(boatPose.z + 0.5, boatPose.z, closeB);
+
+  const rollRad =
+    Math.sin(elapsedSec * 0.95) * (0.025 + closeB * 0.032) +
+    boatPose.rotZ * 0.16 +
+    plungeC * 0.055;
+  const fovOffsetDeg = closeB * 3.8 + plungeC * 2.2;
+
+  return { posX, posY, posZ, lookX, lookY, lookZ, rollRad, fovOffsetDeg, subBeat };
+}
+
+export type FirstPersonAwakeningPhase =
+  | 'blackout'
+  | 'blink_on_sand'
+  | 'push_up'
+  | 'notice_wreck'
+  | 'stand_up'
+  | 'handoff';
+
+export interface FirstPersonAwakeningPose {
+  eyeX: number;
+  eyeY: number;
+  eyeZ: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  /** Natural cheek-on-sand tilt & unsteady breathing roll in radians */
+  rollRad: number;
+  /** Subtle groggy breathing FOV offset in degrees */
+  fovOffsetDeg: number;
+  /** 0..1 foreground left/right hand brace animation */
+  handLeftRaise: number;
+  handRightRaise: number;
+  /** 0..1 blend from first-person eyes backward into 3rd-person free control */
+  pullbackBlend: number;
+  /** true when first-person hands should be visible */
+  showHands: boolean;
+  phase: FirstPersonAwakeningPhase;
+}
+
+/**
+ * Non-linear, physiologically grounded first-person awakening on the wet sandy beach.
+ * Avoids any stiff linear "zombie rise": includes cheek-on-sand rest, breathing micro-heave,
+ * braced elbow effort with weight settle, confused inland glance, startled double-take lock
+ * onto the 20 m grounded taka wreck on the rocks, unsteady stand, and seamless 3rd-person handoff.
+ */
+export function evaluateFirstPersonAwakening(
+  progress01: number,
+  elapsedSec: number,
+): FirstPersonAwakeningPose {
+  const p = Math.max(0, Math.min(1, progress01));
+  const smoothstep = (a: number, b: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+  let phase: FirstPersonAwakeningPhase = 'blackout';
+  if (p < 0.12) phase = 'blackout';
+  else if (p < 0.3) phase = 'blink_on_sand';
+  else if (p < 0.48) phase = 'push_up';
+  else if (p < 0.68) phase = 'notice_wreck';
+  else if (p < 0.86) phase = 'stand_up';
+  else phase = 'handoff';
+
+  // Two-stage human effort rise (never robotic linear!):
+  // cheek on sand (0.24m) -> braced forearm/elbow (0.62m with brief settle dip to 0.56m) ->
+  // kneeling breath (1.06m) -> unsteady stand (1.64m settling at 1.56m eye height)
+  const elbowPush = smoothstep(0.28, 0.44, p);
+  const elbowSettle = Math.sin(smoothstep(0.38, 0.49, p) * Math.PI) * -0.055;
+  const kneelRise = smoothstep(0.46, 0.61, p);
+  const standPush = smoothstep(0.68, 0.83, p);
+  const standSettle = Math.sin(smoothstep(0.79, 0.89, p) * Math.PI) * 0.05;
+  const breathHeave =
+    (Math.sin(elapsedSec * 2.35) * 0.022 + Math.sin(elapsedSec * 4.7) * 0.006) *
+    (1 - smoothstep(0.75, 0.96, p));
+
+  const eyeY =
+    0.24 +
+    elbowPush * 0.38 +
+    elbowSettle +
+    kneelRise * 0.44 +
+    standPush * 0.54 +
+    standSettle +
+    breathHeave;
+
+  // Subtle weight shift laterally while pushing up off one hand and steadying knees
+  const swayX =
+    Math.sin(smoothstep(0.28, 0.48, p) * Math.PI) * -0.14 +
+    Math.sin(smoothstep(0.68, 0.85, p) * Math.PI) * 0.09 +
+    Math.sin(elapsedSec * 1.15) * 0.03 * (1 - smoothstep(0.84, 1.0, p));
+  const swayZ =
+    Math.sin(smoothstep(0.3, 0.5, p) * Math.PI) * 0.08 +
+    Math.sin(elapsedSec * 0.9) * 0.025 * (1 - smoothstep(0.86, 1.0, p));
+
+  const eyeX = OPENING_WAKE_POS.x + swayX;
+  const eyeZ = OPENING_WAKE_POS.z + swayZ;
+
+  // Look sequence:
+  // 1) Low across wet sand & foam toward northeast
+  // 2) Groggy brief inland glance (confused, searching where we are)
+  // 3) Double-take pan east directly onto the massive 20 m taka wreck on rocks (13.0, 2.75, 8.6)
+  // 4) Steady calm framing ready for free control pullback
+  const lookSand = { x: 6.4, y: 0.32, z: 6.4 };
+  const lookInlandGlance = { x: 1.4, y: 0.92, z: 9.8 };
+  const lookWreckHero = { x: 12.8, y: 2.75, z: 8.1 };
+  const lookHandoff = { x: 10.6, y: 1.85, z: 7.45 };
+
+  const tGlance = smoothstep(0.24, 0.4, p);
+  const tWreck = smoothstep(0.42, 0.58, p);
+  const tSettle = smoothstep(0.76, 0.96, p);
+
+  const l1x = lerp(lookSand.x, lookInlandGlance.x, tGlance);
+  const l1y = lerp(lookSand.y, lookInlandGlance.y, tGlance);
+  const l1z = lerp(lookSand.z, lookInlandGlance.z, tGlance);
+
+  const l2x = lerp(l1x, lookWreckHero.x, tWreck);
+  const l2y = lerp(l1y, lookWreckHero.y, tWreck);
+  const l2z = lerp(l1z, lookWreckHero.z, tWreck);
+
+  // Faint startled tremor when eyes lock onto the broken taka hull
+  const shockTremor =
+    Math.exp(-Math.pow((p - 0.58) * 18, 2)) * Math.sin(elapsedSec * 19.0) * 0.08;
+
+  const lookX = lerp(l2x, lookHandoff.x, tSettle);
+  const lookY = lerp(l2y, lookHandoff.y, tSettle) + shockTremor;
+  const lookZ = lerp(l2z, lookHandoff.z, tSettle);
+
+  // Cheek-on-sand head roll (0.42 rad) -> elbow brace -> knee wobble -> crisp upright 0 rad
+  const sandTilt = 0.42 * (1 - smoothstep(0.26, 0.48, p));
+  const braceCounter = Math.sin(smoothstep(0.32, 0.56, p) * Math.PI) * -0.09;
+  const standWobble =
+    Math.sin(smoothstep(0.68, 0.88, p) * Math.PI * 1.5) * 0.045 * (1 - smoothstep(0.84, 0.96, p));
+  const breathRoll = Math.sin(elapsedSec * 1.45) * 0.015 * (1 - smoothstep(0.82, 0.98, p));
+  const rollRad = sandTilt + braceCounter + standWobble + breathRoll;
+
+  // Subtle dizzy FOV relaxation (0..+4.2 deg)
+  const fovOffsetDeg = 4.2 * (1 - smoothstep(0.18, 0.72, p));
+
+  // Organic foreground hand timing: left hand braces sand early; right hand lifts to shield/steady
+  const handLeftRaise =
+    smoothstep(0.22, 0.34, p) * (1 - smoothstep(0.56, 0.76, p));
+  const handRightRaise =
+    smoothstep(0.3, 0.44, p) * (1 - smoothstep(0.64, 0.82, p));
+
+  const pullbackBlend = smoothstep(0.84, 1.0, p);
+  const showHands = p >= 0.14 && p <= 0.82;
+
+  return {
+    eyeX,
+    eyeY,
+    eyeZ,
+    lookX,
+    lookY,
+    lookZ,
+    rollRad,
+    fovOffsetDeg,
+    handLeftRaise,
+    handRightRaise,
+    pullbackBlend,
+    showHands,
+    phase,
   };
 }
 

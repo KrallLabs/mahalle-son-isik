@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  COASTAL_FOOTPATH_WAYPOINTS,
   COASTAL_PATH_FLAGSTONES,
   OPENING_PUDDLE_SPECS,
   OPENING_WRECK_DEBRIS_POINTS,
@@ -199,6 +200,84 @@ export interface OpeningEnvironmentRig {
   dispose: () => void;
 }
 
+function seededRandEnv(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (1664525 * s + 1013904223) >>> 0;
+    return s / 0xffffffff;
+  };
+}
+
+function makeEnvCanvasTexture(
+  w: number,
+  h: number,
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
+  fallback: THREE.Texture,
+  repeatX = 1,
+  repeatY = 1,
+): { tex: THREE.Texture; owned: boolean } {
+  if (typeof document === 'undefined') {
+    return { tex: fallback, owned: false };
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { tex: fallback, owned: false };
+  draw(ctx, w, h);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return { tex, owned: true };
+}
+
+/** Builds a continuous curved ground ribbon mesh along a CatmullRomCurve3 centerline. */
+function buildFootpathRibbonGeometry(
+  curve: THREE.CatmullRomCurve3,
+  width: number,
+  segments: number,
+  baseY: number,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const up = new THREE.Vector3(0, 1, 0);
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const p = curve.getPointAt(t);
+    const tangent = curve.getTangentAt(t).normalize();
+    const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+    // Slight natural width modulation so path feels hand-worn, never machined
+    const halfW = width * 0.5 * (0.9 + Math.sin(t * Math.PI * 5.0) * 0.08 + (t < 0.16 ? 0.28 * (1 - t / 0.16) : 0));
+    const y = baseY + t * 0.022;
+    const leftPt = p.clone().addScaledVector(right, -halfW);
+    const rightPt = p.clone().addScaledVector(right, halfW);
+
+    positions.push(leftPt.x, y, leftPt.z);
+    positions.push(rightPt.x, y, rightPt.z);
+    uvs.push(0, t * 5.5);
+    uvs.push(1, t * 5.5);
+  }
+  for (let i = 0; i < segments; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = (i + 1) * 2;
+    const d = c + 1;
+    indices.push(a, c, b);
+    indices.push(b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Grounded stylized-realistic props uniting Locations 2 (Shore Awakening),
  * 3 (Shipwreck & Anı Feneri), and 4 (Rising Coastal Path to Melahat's House)
@@ -209,6 +288,265 @@ export function createOpeningEnvironmentGroup(
 ): OpeningEnvironmentRig {
   const root = new THREE.Group();
   root.name = 'opening_coastal_environment';
+  const ownedTextures: THREE.Texture[] = [];
+
+  // Hand-painted wet coastal sand (dark muted driftwood taupe blending into moonlight night)
+  const sandTexRes = makeEnvCanvasTexture(
+    256,
+    256,
+    (ctx, w, h) => {
+      const rand = seededRandEnv(73211);
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0.0, '#4f4638'); // slightly drier upper sand near path/street
+      grad.addColorStop(0.55, '#3b362d'); // damp dark coastal sand
+      grad.addColorStop(1.0, '#222b2e'); // wet tidal shoreline sand
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Faint curved tidal ripples
+      for (let i = 0; i < 20; i++) {
+        ctx.strokeStyle = `rgba(18, 22, 24, ${0.14 + rand() * 0.1})`;
+        ctx.lineWidth = 2 + rand() * 2;
+        ctx.beginPath();
+        const x = rand() * w;
+        ctx.moveTo(x, 0);
+        ctx.bezierCurveTo(x + 12, h * 0.35, x - 12, h * 0.65, x + 6, h);
+        ctx.stroke();
+      }
+      // Fine sand grain & dark rounded pebble flecks
+      for (let i = 0; i < 1100; i++) {
+        const px = rand() * w;
+        const py = rand() * h;
+        const rad = 0.8 + rand() * 1.8;
+        ctx.fillStyle =
+          rand() > 0.48
+            ? `rgba(128, 114, 92, ${0.12 + rand() * 0.14})`
+            : `rgba(28, 26, 22, ${0.16 + rand() * 0.22})`;
+        ctx.fillRect(px, py, rad, rad);
+      }
+    },
+    textures.cobbleMap,
+    1,
+    1,
+  );
+  if (sandTexRes.owned) ownedTextures.push(sandTexRes.tex);
+
+  // Packed wet dirt & gravel texture for the winding coastal footpath
+  const dirtTexRes = makeEnvCanvasTexture(
+    256,
+    256,
+    (ctx, w, h) => {
+      const rand = seededRandEnv(55109);
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0.0, '#252622'); // soft muddy/mossy left edge
+      grad.addColorStop(0.22, '#4d4132'); // packed damp earth path
+      grad.addColorStop(0.5, '#594b39'); // slightly worn center trail
+      grad.addColorStop(0.78, '#4a3e30');
+      grad.addColorStop(1.0, '#252622'); // soft muddy/mossy right edge
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      for (let i = 0; i < 700; i++) {
+        const px = rand() * w;
+        const py = rand() * h;
+        const r = 1 + rand() * 2.4;
+        ctx.fillStyle =
+          rand() > 0.52
+            ? `rgba(138, 128, 110, ${0.16 + rand() * 0.18})`
+            : `rgba(26, 20, 16, ${0.18 + rand() * 0.24})`;
+        ctx.fillRect(px, py, r, r * 0.85);
+      }
+    },
+    textures.cobbleMap,
+    1,
+    1,
+  );
+  if (dirtTexRes.owned) ownedTextures.push(dirtTexRes.tex);
+
+  // 0a) Sculpted Wet Sandy Beach Cove ("Kumsal") covering awakening spot (2.4, 7.4) & wreck edge
+  const sandMat = new THREE.MeshStandardMaterial({
+    map: sandTexRes.tex,
+    color: '#b8aa95',
+    roughness: 0.72,
+    metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  // Main flat walkable sand blanket spanning z: -1.6 .. 18.8, x: -1.4 .. 5.8
+  const beachGeo = new THREE.PlaneGeometry(7.2, 20.4, 14, 24);
+  beachGeo.rotateX(-Math.PI / 2);
+  const bPos = beachGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < bPos.count; i++) {
+    const lx = bPos.getX(i); // -3.6 .. +3.6 (world x = 2.2 + lx)
+    const lz = bPos.getZ(i); // -10.2 .. +10.2 (world z = 8.6 + lz)
+    const uX = (lx + 3.6) / 7.2; // 0 = west edge, 1 = sea edge
+    const uZ = (lz + 10.2) / 20.4; // 0 = north, 1 = south
+    // Organic curved west edge tapering smoothly into the cobblestone street
+    if (uX < 0.18) {
+      const waveOffset = Math.sin(uZ * Math.PI * 3.0) * 0.65 + Math.cos(uZ * Math.PI * 1.6) * 0.45;
+      bPos.setX(i, lx + waveOffset * (1 - uX / 0.18));
+    }
+    // Gentle crown/slope dipping smoothly slightly at west feather and east sea apron
+    const westFeather = uX < 0.12 ? -0.02 * (1 - uX / 0.12) : 0;
+    const northSouthFeather = Math.min(1, Math.min(uZ, 1 - uZ) * 6);
+    const subtleDune = Math.sin(lx * 0.7 + lz * 0.3) * 0.012 * northSouthFeather;
+    bPos.setY(i, 0.008 + westFeather + subtleDune);
+  }
+  beachGeo.computeVertexNormals();
+  const beachMesh = new THREE.Mesh(beachGeo, sandMat);
+  beachMesh.name = 'kumsal_beach_mesh';
+  beachMesh.position.set(2.2, 0.006, 8.6);
+  beachMesh.receiveShadow = true;
+  root.add(beachMesh);
+
+  // Sloping tidal sand apron rolling east from x = 5.5 down into rocky sea shallows beneath the 20 m taka bow/flank
+  const tideSlopeGeo = new THREE.PlaneGeometry(4.2, 20.0, 6, 16);
+  tideSlopeGeo.rotateX(-Math.PI / 2);
+  const tPos = tideSlopeGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < tPos.count; i++) {
+    const lx = tPos.getX(i); // -2.1 .. +2.1
+    const uX = (lx + 2.1) / 4.2; // 0 = top of shore (y ~ 0.01), 1 = underwater rock shelf (y ~ -1.35)
+    tPos.setY(i, 0.015 - Math.pow(uX, 1.35) * 1.38);
+  }
+  tideSlopeGeo.computeVertexNormals();
+  const tideSlopeMat = new THREE.MeshStandardMaterial({
+    map: sandTexRes.tex,
+    color: '#6e6a62',
+    roughness: 0.42,
+    metalness: 0.22,
+  });
+  const tideSlopeMesh = new THREE.Mesh(tideSlopeGeo, tideSlopeMat);
+  tideSlopeMesh.name = 'kumsal_tidal_slope';
+  tideSlopeMesh.position.set(7.5, 0, 8.6);
+  tideSlopeMesh.receiveShadow = true;
+  root.add(tideSlopeMesh);
+
+  // 0b) Continuous winding dirt & gravel footpath ("Patika Yol") from sandy beach awakening -> Melahat's porch
+  const pathCurve = new THREE.CatmullRomCurve3(
+    COASTAL_FOOTPATH_WAYPOINTS.map((pt) => new THREE.Vector3(pt.x, 0, pt.z)),
+  );
+  const pathGeo = buildFootpathRibbonGeometry(pathCurve, 2.05, 36, 0.018);
+  const pathMat = new THREE.MeshStandardMaterial({
+    map: dirtTexRes.tex,
+    color: '#b8a58d',
+    roughness: 0.84,
+    metalness: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const pathMesh = new THREE.Mesh(pathGeo, pathMat);
+  pathMesh.name = 'coastal_footpath_ribbon';
+  pathMesh.receiveShadow = true;
+  root.add(pathMesh);
+
+  // 0c) Low rustic coastal dune grass tufts, timber path stakes, beach pebbles & 2 subtle amber path lanterns
+  const duneGrassMat = new THREE.MeshStandardMaterial({
+    color: '#2e4533',
+    roughness: 0.94,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  const stakeWoodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodMap,
+    color: '#4f3b2b',
+    roughness: 0.9,
+    metalness: 0.03,
+  });
+  const pebbleMat = new THREE.MeshStandardMaterial({
+    color: '#4e595e',
+    roughness: 0.65,
+    metalness: 0.12,
+  });
+  const warmGlowMat = new THREE.MeshBasicMaterial({
+    color: '#ffbe6e',
+  });
+  const pathGlowPoolMat = new THREE.MeshBasicMaterial({
+    map: textures.lightPool,
+    color: '#ffaa55',
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+
+  const addDuneGrassTuft = (x: number, z: number, scale: number, seed: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.01, z);
+    const rand = seededRandEnv(seed);
+    for (let i = 0; i < 4; i++) {
+      const blade = new THREE.Mesh(new THREE.ConeGeometry(0.055 * scale, (0.34 + rand() * 0.22) * scale, 4), duneGrassMat);
+      blade.position.set((rand() - 0.5) * 0.18 * scale, 0.16 * scale, (rand() - 0.5) * 0.18 * scale);
+      blade.rotation.set((rand() - 0.5) * 0.42, rand() * Math.PI, (rand() - 0.5) * 0.42);
+      g.add(blade);
+    }
+    root.add(g);
+  };
+
+  // Dune grass framing beach rim & footpath borders (strictly outside walking centerline)
+  const grassSpots: Array<[number, number, number]> = [
+    [-0.9, 6.2, 1.0],
+    [-1.2, 8.1, 1.15],
+    [0.85, 9.8, 0.95],
+    [-1.9, 9.15, 1.05],
+    [-3.15, 9.9, 0.95],
+    [-4.3, 13.05, 1.1],
+    [-6.25, 13.55, 1.05],
+    [-8.3, 13.5, 0.95],
+    [-7.1, 10.75, 0.9],
+    [-8.8, 10.65, 1.1],
+    [4.8, 15.8, 1.15],
+    [4.6, 17.2, 1.05],
+  ];
+  grassSpots.forEach(([gx, gz, gs], idx) => addDuneGrassTuft(gx, gz, gs, 300 + idx * 17));
+
+  // Smooth wet beach pebbles around the awakening cove (low walk-over scale)
+  const pebbleSpots: Array<[number, number, number]> = [
+    [1.65, 6.65, 0.11],
+    [3.15, 6.95, 0.13],
+    [2.85, 8.25, 0.1],
+    [3.75, 7.65, 0.14],
+    [1.42, 8.15, 0.09],
+    [4.15, 6.35, 0.12],
+    [2.15, 5.85, 0.1],
+    [4.35, 8.55, 0.13],
+  ];
+  for (const [px, pz, pr] of pebbleSpots) {
+    const peb = new THREE.Mesh(new THREE.DodecahedronGeometry(pr, 0), pebbleMat);
+    peb.scale.set(1.25, 0.42, 1.0);
+    peb.position.set(px, 0.015, pz);
+    peb.rotation.y = px * 2.1 + pz;
+    root.add(peb);
+  }
+
+  // Low weathered wooden stakes marking footpath edges toward Melahat's porch
+  const stakeSpots: Array<[number, number, boolean]> = [
+    [0.25, 10.15, false], // beach-to-path entrance south
+    [-0.95, 8.35, false], // north bend
+    [-2.7, 9.75, true], // subtle amber marker lantern guiding eye inland
+    [-4.95, 13.15, false], // past utility pole
+    [-7.55, 10.65, true], // warm amber marker lantern near Melahat's porch path
+  ];
+  for (const [sx, sz, hasLantern] of stakeSpots) {
+    const postH = hasLantern ? 0.92 : 0.62;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, postH, 6), stakeWoodMat);
+    post.position.set(sx, postH * 0.5, sz);
+    post.castShadow = true;
+    root.add(post);
+
+    if (hasLantern) {
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 0.18), stakeWoodMat);
+      cap.position.set(sx, postH + 0.08, sz);
+      root.add(cap);
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, 0.11), warmGlowMat);
+      bulb.position.set(sx, postH + 0.02, sz);
+      root.add(bulb);
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), pathGlowPoolMat);
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(sx, 0.028, sz);
+      root.add(pool);
+    }
+  }
 
   const puddleMat = new THREE.MeshStandardMaterial({
     color: '#1b3545',
@@ -394,14 +732,130 @@ export function createOpeningEnvironmentGroup(
   root.add(shoreFoamMesh);
 
   const dispose = () => {
+    for (const tex of ownedTextures) tex.dispose();
+    const seenGeo = new Set<THREE.BufferGeometry>();
+    const seenMat = new Set<THREE.Material>();
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        if (!seenGeo.has(obj.geometry)) {
+          seenGeo.add(obj.geometry);
+          obj.geometry.dispose();
+        }
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) m.dispose();
+        for (const m of mats) {
+          if (!seenMat.has(m)) {
+            seenMat.add(m);
+            m.dispose();
+          }
+        }
       }
     });
   };
 
   return { root, shoreFoamMat, shoreFoamMesh, dispose };
+}
+
+export interface FirstPersonWakeHandsRig {
+  root: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  setCoatColor: (hex: string) => void;
+  dispose: () => void;
+}
+
+/**
+ * Lightweight composite first-person wet coat sleeves + hands visible strictly in the lower
+ * foreground periphery while the player pushes up from the sandy beach during awakening.
+ * Zero shadows cast, clean PBR material contrast between wet wool fabric and damp skin.
+ */
+export function createFirstPersonWakeHands(): FirstPersonWakeHandsRig {
+  const root = new THREE.Group();
+  root.name = 'fpv_awakening_hands';
+  root.visible = false;
+
+  const sleeveMat = new THREE.MeshStandardMaterial({
+    color: '#1e3044',
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const cuffMat = new THREE.MeshStandardMaterial({
+    color: '#152230',
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: '#c79b7e',
+    roughness: 0.64,
+    metalness: 0.02,
+  });
+
+  const buildArm = (side: -1 | 1): THREE.Group => {
+    const g = new THREE.Group();
+    g.name = side < 0 ? 'fpv_arm_left' : 'fpv_arm_right';
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.072, 0.42, 10), sleeveMat);
+    forearm.rotation.x = Math.PI * 0.46;
+    forearm.position.set(0, -0.02, 0.16);
+    g.add(forearm);
+
+    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.012, 6, 12), cuffMat);
+    cuff.position.set(0, 0.01, -0.045);
+    cuff.rotation.x = Math.PI * 0.06;
+    g.add(cuff);
+
+    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.07, 8), skinMat);
+    wrist.rotation.x = Math.PI * 0.46;
+    wrist.position.set(0, 0.014, -0.075);
+    g.add(wrist);
+
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.032, 0.098), skinMat);
+    palm.position.set(0, 0.018, -0.14);
+    palm.rotation.x = -0.14;
+    g.add(palm);
+
+    // Subtle curled fingers cluster so silhouette reads naturally as a human hand
+    for (let i = 0; i < 4; i++) {
+      const fx = -0.03 + i * 0.02;
+      const finger = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.0095, 0.038 + (i === 1 || i === 2 ? 0.01 : 0), 4, 6),
+        skinMat,
+      );
+      finger.position.set(fx, 0.006, -0.2);
+      finger.rotation.x = Math.PI * 0.36;
+      g.add(finger);
+    }
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0105, 0.034, 4, 6), skinMat);
+    thumb.position.set(side * -0.048, 0.012, -0.145);
+    thumb.rotation.z = side * 0.72;
+    thumb.rotation.x = Math.PI * 0.3;
+    g.add(thumb);
+
+    g.position.set(side * 0.24, -0.44, -0.46);
+    g.rotation.set(0.28, side * -0.18, side * 0.14);
+    return g;
+  };
+
+  const leftArm = buildArm(-1);
+  const rightArm = buildArm(1);
+  root.add(leftArm);
+  root.add(rightArm);
+
+  const setCoatColor = (hex: string) => {
+    sleeveMat.color.set(hex);
+  };
+
+  const dispose = () => {
+    const seenGeo = new Set<THREE.BufferGeometry>();
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !seenGeo.has(obj.geometry)) {
+        seenGeo.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+    });
+    sleeveMat.dispose();
+    cuffMat.dispose();
+    skinMat.dispose();
+  };
+
+  return { root, leftArm, rightArm, setCoatColor, dispose };
 }

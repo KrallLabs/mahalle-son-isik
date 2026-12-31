@@ -31,18 +31,26 @@ import {
 import {
   COASTAL_WIND_DIR,
   computeCoastalPathAudio,
-  evaluateMooredBoatPose,
+  evaluateFirstPersonAwakening,
   evaluateStormBoatPose,
+  evaluateStormOpenSeaCamera,
   getFogDensityForStage,
   getRainIntensityForStage,
   getStormFoamOpacity,
   getStormWaveScale,
   OPENING_SHORE_CURB_X,
-  OPENING_STORM_BOAT_BASE,
 } from './openingEnvironment';
 import {
+  BEACHED_TAKA_POS,
+  BEACHED_TAKA_YAW,
+  createBeachedKaradenizTaka,
+  createStormKaradenizTaka,
+  KaradenizTakaRig,
+} from './karadenizTaka';
+import {
+  createFirstPersonWakeHands,
   createOpeningEnvironmentGroup,
-  createStormSinkingBoat,
+  FirstPersonWakeHandsRig,
   OpeningEnvironmentRig,
   StormSinkingBoatRig,
 } from './openingEnvironmentModels';
@@ -60,7 +68,6 @@ import {
   createExplorerCharacter,
   createFallenLeaves,
   createFallenPlanksCluster,
-  createFishingBoat,
   createGenerator,
   createHouseWallJunctionBox,
   createLighthouse,
@@ -281,14 +288,6 @@ export class CoastalStreetEngine {
   private readonly coastalTrees: CoastalTreeRig[] = [];
   private readonly mistBanks: MistBankItem[] = [];
   private readonly fallenLeaves: FallenLeavesRig;
-  private readonly floatingBoats: Array<{
-    mesh: THREE.Group;
-    baseX: number;
-    baseY: number;
-    baseZ: number;
-    baseYaw: number;
-    phase: number;
-  }> = [];
   private readonly cableRoute: CableRouteSystem;
   private lanternRevealRadius = LANTERN_REVEAL_RADIUS_NORMAL;
   private lanternActiveFloat = 0;
@@ -326,9 +325,16 @@ export class CoastalStreetEngine {
   private melahatDialogueStep = 0;
   private melahatOpeningDialogueSeen = false;
   private smoothedCold = 0;
-  private readonly stormBoatRig: StormSinkingBoatRig;
+  private beachedTakaRig: KaradenizTakaRig | null = null;
+  private stormTakaRig: StormSinkingBoatRig | null = null;
+  private readonly fpvWakeHands: FirstPersonWakeHandsRig;
+  private baseCameraFov = 48;
   private readonly openingEnv: OpeningEnvironmentRig;
   private stormCreakCooldownSec = 0;
+  private gullCallCooldownSec = 0;
+  private introGullPlayed = false;
+  private introWakeGaspPlayed = false;
+  private introWreckReactPlayed = false;
   private readonly observedShoreTraces = new Set<string>();
   private lastThunderFlag = false;
   private breathCooldownSec = 0;
@@ -339,8 +345,8 @@ export class CoastalStreetEngine {
   private readonly seaUniforms = {
     uTime: { value: 0 },
     uWaveAmp: { value: 1.0 },
-    uBoatPos: { value: new THREE.Vector2(OPENING_STORM_BOAT_BASE.x, OPENING_STORM_BOAT_BASE.z) },
-    uBoatWake: { value: 0 },
+    uBoatPos: { value: new THREE.Vector2(BEACHED_TAKA_POS.x, BEACHED_TAKA_POS.z) },
+    uBoatWake: { value: 0.62 },
     uShoreX: { value: OPENING_SHORE_CURB_X },
   };
   private readonly rainMotes: THREE.Points;
@@ -429,7 +435,11 @@ export class CoastalStreetEngine {
     this.scene.fog = new THREE.FogExp2('#102636', 0.025);
 
     const aspect = (container.clientWidth || 390) / (container.clientHeight || 844);
-    this.camera = new THREE.PerspectiveCamera(aspect < 0.75 ? 58 : 48, aspect, 0.1, 220);
+    this.baseCameraFov = aspect < 0.75 ? 58 : 48;
+    this.camera = new THREE.PerspectiveCamera(this.baseCameraFov, aspect, 0.1, 220);
+    this.fpvWakeHands = createFirstPersonWakeHands();
+    this.camera.add(this.fpvWakeHands.root);
+    this.scene.add(this.camera);
 
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.environmentTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -488,12 +498,6 @@ export class CoastalStreetEngine {
     this.melahatHaven = createMelahatSafeHavenProps(this.textures);
     this.scene.add(this.melahatHaven.root);
 
-    this.stormBoatRig = createStormSinkingBoat(this.textures);
-    this.stormBoatRig.root.position.set(24, -0.75, 8);
-    this.stormBoatRig.root.rotation.y = Math.PI * 0.25;
-    this.stormBoatRig.root.visible = false;
-    this.scene.add(this.stormBoatRig.root);
-
     this.openingEnv = createOpeningEnvironmentGroup(this.textures);
     this.scene.add(this.openingEnv.root);
 
@@ -529,11 +533,11 @@ export class CoastalStreetEngine {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight('#5c89a6', '#11202c', 0.96);
+    const hemi = new THREE.HemisphereLight('#6292b0', '#101f2b', 0.94);
     hemi.position.set(0, 34, 0);
     this.scene.add(hemi);
 
-    const moon = new THREE.DirectionalLight('#9bc4de', 0.74);
+    const moon = new THREE.DirectionalLight('#a9cfe8', 0.86);
     moon.position.set(16, 26, 12);
     moon.castShadow = !this.isSoftwareGl;
     moon.shadow.mapSize.set(1024, 1024);
@@ -547,8 +551,8 @@ export class CoastalStreetEngine {
     moon.shadow.normalBias = 0.03;
     this.scene.add(moon);
 
-    const rim = new THREE.DirectionalLight('#4a7591', 0.44);
-    rim.position.set(12, 8, -36);
+    const rim = new THREE.DirectionalLight('#5485a4', 0.56);
+    rim.position.set(18, 12, -32);
     this.scene.add(rim);
   }
 
@@ -728,11 +732,18 @@ export class CoastalStreetEngine {
       roughness: 0.78,
       metalness: 0.08,
     });
-    const southEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 30.2), curbMat);
-    southEastCurb.position.set(5.9, 0.17, 10.6);
+    // Low east seawall curb stops north of the sandy beach cove (z: -1.6 .. 18.8 opens onto kumsal & 20 m taka wreck)
+    const southEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 7.2), curbMat);
+    southEastCurb.position.set(5.9, 0.17, 22.2);
     southEastCurb.castShadow = true;
     southEastCurb.receiveShadow = true;
     this.scene.add(southEastCurb);
+
+    const northCoveCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 3.0), curbMat);
+    northCoveCurb.position.set(5.9, 0.17, -3.0);
+    northCoveCurb.castShadow = true;
+    northCoveCurb.receiveShadow = true;
+    this.scene.add(northCoveCurb);
 
     const northEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 19.2), curbMat);
     northEastCurb.position.set(5.9, 0.17, -19.5);
@@ -864,46 +875,6 @@ export class CoastalStreetEngine {
       this.pierLamps.push(lamp);
     });
 
-    // Three small fishing boats gently responding to coastal swells beside the pier
-    const boatNorth = createFishingBoat('#3b5968', false);
-    boatNorth.position.set(14.5, -1.12, -12.8);
-    boatNorth.rotation.y = Math.PI * 0.42;
-    this.scene.add(boatNorth);
-    this.floatingBoats.push({
-      mesh: boatNorth,
-      baseX: 14.5,
-      baseY: -1.12,
-      baseZ: -12.8,
-      baseYaw: Math.PI * 0.42,
-      phase: 0.4,
-    });
-
-    const boatSouth = createFishingBoat('#6d4d3a', false);
-    boatSouth.position.set(18.8, -1.12, -1.6);
-    boatSouth.rotation.y = -Math.PI * 0.56;
-    this.scene.add(boatSouth);
-    this.floatingBoats.push({
-      mesh: boatSouth,
-      baseX: 18.8,
-      baseY: -1.12,
-      baseZ: -1.6,
-      baseYaw: -Math.PI * 0.56,
-      phase: 2.1,
-    });
-
-    const boatOuter = createFishingBoat('#46666d', false);
-    boatOuter.position.set(34.4, -1.12, -12.6);
-    boatOuter.rotation.y = Math.PI * 0.14;
-    this.scene.add(boatOuter);
-    this.floatingBoats.push({
-      mesh: boatOuter,
-      baseX: 34.4,
-      baseY: -1.12,
-      baseZ: -12.6,
-      baseYaw: Math.PI * 0.14,
-      phase: 3.4,
-    });
-
     // Coastal Lighthouse (Deniz Feneri) perched east of pier_end via stone causeway
     this.lighthouse = createLighthouse(this.textures);
     this.lighthouse.root.position.set(LIGHTHOUSE_CENTER.x, 0, LIGHTHOUSE_CENTER.z);
@@ -962,7 +933,17 @@ export class CoastalStreetEngine {
           mesh = createRopeOrNetPile(obs.kind, obs.width, obs.depth);
           break;
         case 'beached_boat':
-          mesh = createFishingBoat('#5b4634', true);
+          this.beachedTakaRig = createBeachedKaradenizTaka(this.textures);
+          this.beachedTakaRig.root.position.set(
+            BEACHED_TAKA_POS.x,
+            BEACHED_TAKA_POS.y,
+            BEACHED_TAKA_POS.z,
+          );
+          this.beachedTakaRig.root.rotation.y = BEACHED_TAKA_YAW;
+          this.scene.add(this.beachedTakaRig.root);
+          this.stormTakaRig = createStormKaradenizTaka(this.textures);
+          this.stormTakaRig.root.visible = false;
+          this.scene.add(this.stormTakaRig.root);
           break;
         case 'storage_shed':
           mesh = createStorageShed(obs.width, obs.depth, obs.height, this.textures);
@@ -1132,7 +1113,8 @@ export class CoastalStreetEngine {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
-    this.camera.fov = w / h < 0.75 ? 58 : 48;
+    this.baseCameraFov = w / h < 0.75 ? 58 : 48;
+    this.camera.fov = this.baseCameraFov;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
   };
@@ -1259,8 +1241,8 @@ export class CoastalStreetEngine {
         this.inventory.reset(false);
         this.transientHoldTimerSec = 0;
         this.playerPos.set(OPENING_WAKE_POS.x, 0, OPENING_WAKE_POS.z);
-        this.playerYaw = Math.PI * 0.12;
-        this.cameraYaw = Math.PI * 0.08;
+        this.playerYaw = 1.8; // Facing east-northeast toward the grounded 20 m taka wreck & Anı Feneri
+        this.cameraYaw = -1.34; // Smooth zero-snap handoff from Sahne 3 reveal camera
         this.cameraPitch = DEFAULT_CAMERA_PITCH;
         this.lanternOn = false;
         this.lanternFocused = false;
@@ -1274,10 +1256,18 @@ export class CoastalStreetEngine {
         this.explorer.lanternGroup.visible = false;
         this.syncExplorerItemAttachments(false);
         this.dormantLantern.root.visible = true;
-        this.stormCreakCooldownSec = 0;
-        this.stormBoatRig.root.visible = true;
+        this.stormCreakCooldownSec = 0.8;
+        this.gullCallCooldownSec = 14.0;
+        this.introGullPlayed = false;
+        this.introWakeGaspPlayed = false;
+        this.introWreckReactPlayed = false;
+        const initBoat = evaluateStormBoatPose(0, 0);
+        const initCam = evaluateStormOpenSeaCamera(0, 0, this.camera.aspect < 0.75, initBoat);
+        this.camera.position.set(initCam.posX, initCam.posY, initCam.posZ);
+        _currentLookAt.set(initCam.lookX, initCam.lookY, initCam.lookZ);
+        this.camera.lookAt(_currentLookAt);
         this.phase = 'playing';
-        this.audio.setAtmosphereMix(1.0, 0.0, 1.0);
+        this.audio.setAtmosphereMix(0.94, 0.0, 1.0);
       } else {
         this.phase = this.lampLit ? 'completed' : this.generatorStarted ? 'powered' : 'playing';
         if (this.lampLit) {
@@ -1292,11 +1282,18 @@ export class CoastalStreetEngine {
   public skipOpeningIntro(): void {
     this.audio.unlock();
     if (this.opening.skipIntroBeat()) {
-      this.stormBoatRig.root.visible = false;
       this.playerPos.set(OPENING_WAKE_POS.x, 0, OPENING_WAKE_POS.z);
+      this.playerYaw = 1.8;
       this.explorer.root.position.copy(this.playerPos);
-      this.cameraYaw = Math.PI * 0.14;
+      this.explorer.root.rotation.y = this.playerYaw;
+      this.explorer.root.visible = true;
+      this.fpvWakeHands.root.visible = false;
+      if (this.stormTakaRig) this.stormTakaRig.root.visible = false;
+      if (this.beachedTakaRig) this.beachedTakaRig.root.visible = true;
+      this.cameraYaw = -1.34;
       this.cameraPitch = DEFAULT_CAMERA_PITCH;
+      this.camera.fov = this.baseCameraFov;
+      this.camera.updateProjectionMatrix();
       this.emitSnapshot(true);
     }
   }
@@ -1335,7 +1332,6 @@ export class CoastalStreetEngine {
       this.explorer.lanternGroup.visible = true;
       this.syncExplorerItemAttachments(true);
       this.dormantLantern.root.visible = false;
-      this.stormBoatRig.root.visible = false;
       this.persistPuzzleState();
       this.emitSnapshot(true);
     }
@@ -1467,7 +1463,6 @@ export class CoastalStreetEngine {
       this.opening.markCompleted();
       this.explorer.lanternGroup.visible = true;
       this.dormantLantern.root.visible = false;
-      this.stormBoatRig.root.visible = false;
     }
     this.lanternOn = false;
     this.lanternFocused = false;
@@ -1594,8 +1589,8 @@ export class CoastalStreetEngine {
     this.clearActiveInputs();
 
     this.playerPos.set(OPENING_WAKE_POS.x, 0, OPENING_WAKE_POS.z);
-    this.playerYaw = Math.PI * 0.12;
-    this.cameraYaw = Math.PI * 0.08;
+    this.playerYaw = 1.8;
+    this.cameraYaw = -1.34;
     this.cameraPitch = DEFAULT_CAMERA_PITCH;
     this.completionDismissed = false;
     this.terminalPanelOpen = false;
@@ -1662,12 +1657,22 @@ export class CoastalStreetEngine {
 
     this.explorer.root.position.copy(this.playerPos);
     this.explorer.root.rotation.y = this.playerYaw;
+    this.explorer.root.visible = true;
+    this.fpvWakeHands.root.visible = false;
     this.explorer.lanternGroup.visible = false;
     this.syncExplorerItemAttachments(false);
     this.dormantLantern.root.visible = true;
-    this.stormCreakCooldownSec = 0;
-    this.stormBoatRig.root.visible = true;
-    this.audio.setAtmosphereMix(1.0, 0.0, 1.0);
+    this.stormCreakCooldownSec = 0.8;
+    this.gullCallCooldownSec = 14.0;
+    this.introGullPlayed = false;
+    this.introWakeGaspPlayed = false;
+    this.introWreckReactPlayed = false;
+    const initBoat = evaluateStormBoatPose(0, 0);
+    const initCam = evaluateStormOpenSeaCamera(0, 0, this.camera.aspect < 0.75, initBoat);
+    this.camera.position.set(initCam.posX, initCam.posY, initCam.posZ);
+    _currentLookAt.set(initCam.lookX, initCam.lookY, initCam.lookZ);
+    this.camera.lookAt(_currentLookAt);
+    this.audio.setAtmosphereMix(0.94, 0.0, 1.0);
 
     this.generator.lever.rotation.x = -0.45;
     this.generator.pilotMat.emissiveIntensity = 0.35;
@@ -1903,6 +1908,7 @@ export class CoastalStreetEngine {
     this.explorer = createExplorerCharacter(this.textures, this.characterGender);
     this.explorer.root.position.copy(this.playerPos);
     this.explorer.root.rotation.y = this.playerYaw;
+    this.fpvWakeHands.setCoatColor(this.characterGender === 'female' ? '#2d3a3c' : '#1e3044');
     const lanternVisible = !this.opening.isActive() || this.opening.isLanternFound();
     const activeLantern =
       this.lanternOn &&
@@ -2551,8 +2557,11 @@ export class CoastalStreetEngine {
       openingSnap.melahatPresent ? 1 : 0,
       openingSnap.canSkipIntroBeat ? 1 : 0,
       Math.round(openingSnap.screenVeilOpacity * 20),
+      Math.round(openingSnap.eyelidOpen * 25),
+      Math.round(openingSnap.focusHazeIntensity * 20),
       Math.round(openingSnap.lightningFlash * 10),
       Math.round(openingSnap.memoryHazeIntensity * 15),
+      openingSnap.stageCaption ?? '',
       this.melahatFloor,
       this.melahatDoorOpen ? 1 : 0,
       this.melahatResting ? 1 : 0,
@@ -2679,66 +2688,94 @@ export class CoastalStreetEngine {
       dt,
     );
 
-    // Moored boats responding smoothly to the shared coastal wave height & slope
-    const activeWaveAmp = this.seaUniforms.uWaveAmp.value;
-    for (const boat of this.floatingBoats) {
-      const mPose = evaluateMooredBoatPose(
-        boat.baseX,
-        boat.baseZ,
-        boat.baseY,
-        boat.baseYaw,
-        boat.phase,
-        elapsed,
-        activeWaveAmp,
-      );
-      boat.mesh.position.y = mPose.y;
-      boat.mesh.rotation.set(mPose.rotX, mPose.rotY, mPose.rotZ);
-    }
-
+    // Grounded 20 m Karadeniz taka remains rock-solid; waves and surf foam surge softly against the rocks and hull
     const foamOpacity = getStormFoamOpacity(isStormBeat, openingSnapPre.lightningFlash);
-    this.openingEnv.shoreFoamMat.opacity = foamOpacity * 0.56;
+    this.openingEnv.shoreFoamMat.opacity = foamOpacity * 0.58;
     this.openingEnv.shoreFoamMesh.position.x =
       7.35 + Math.sin(elapsed * 1.15) * (isStormBeat ? 0.65 : 0.38);
 
-    // Opening Stage 1 — Storm boat taking on water with wave-coupled stern-down sinking motion
-    this.stormBoatRig.root.visible = isStormBeat;
-    if (isStormBeat) {
+    // Open-sea storm 20 m taka struggle vs. grounded shore taka wreck (swapped cleanly inside blackout)
+    if (isStormBeat && this.stormTakaRig) {
       const sp = Math.min(1, this.opening.getStageElapsed() / OPENING_STORM_DURATION_SEC);
-      const pose = evaluateStormBoatPose(sp, elapsed);
-      this.stormBoatRig.root.position.set(pose.x, pose.y, pose.z);
-      this.stormBoatRig.root.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
-      this.stormBoatRig.waterPlane.position.y = 0.2 + pose.waterFill * 0.44;
-      this.stormBoatRig.foamMat.opacity = foamOpacity;
-      this.stormBoatRig.foamRing.position.y = 0.12 + pose.sinkProgress * 0.28;
-      const wakePulse = 1 + Math.sin(elapsed * 2.2) * 0.06 + pose.sinkProgress * 0.12;
-      this.stormBoatRig.foamRing.scale.set(wakePulse, 1, wakePulse);
-
-      this.seaUniforms.uBoatPos.value.set(pose.x, pose.z);
+      const boatPose = evaluateStormBoatPose(sp, elapsed);
+      this.stormTakaRig.root.visible = true;
+      this.stormTakaRig.root.position.set(boatPose.x, boatPose.y, boatPose.z);
+      this.stormTakaRig.root.rotation.set(boatPose.rotX, boatPose.rotY, boatPose.rotZ);
+      // Deck flooding rises steadily as waves crash across the gunwales
+      this.stormTakaRig.waterPlane.position.y = 1.92 + boatPose.waterFill * 0.42;
+      this.stormTakaRig.foamMat.opacity = Math.min(0.82, 0.36 + boatPose.sinkProgress * 0.34 + Math.sin(elapsed * 2.8) * 0.08);
+      const wScale = 0.94 + Math.sin(elapsed * 1.9) * 0.08;
+      this.stormTakaRig.foamRing.scale.set(wScale, 1, wScale);
+      if (this.beachedTakaRig) this.beachedTakaRig.root.visible = false;
+      this.seaUniforms.uBoatPos.value.set(boatPose.x, boatPose.z);
+      this.seaUniforms.uBoatWake.value = THREE.MathUtils.damp(this.seaUniforms.uBoatWake.value, 1.0, 3.0, dt);
+    } else {
+      if (this.stormTakaRig) this.stormTakaRig.root.visible = false;
+      this.seaUniforms.uBoatPos.value.set(BEACHED_TAKA_POS.x, BEACHED_TAKA_POS.z);
       this.seaUniforms.uBoatWake.value = THREE.MathUtils.damp(
         this.seaUniforms.uBoatWake.value,
-        1.0 - pose.sinkProgress * 0.35,
-        2.6,
+        isAwakeningBeat ? 0.72 : 0.56,
+        2.0,
         dt,
       );
+      if (this.beachedTakaRig) {
+        this.beachedTakaRig.root.visible = true;
+        if (this.beachedTakaRig.surfFoamMat && this.beachedTakaRig.surfFoamMesh) {
+          const surfBreath = 0.5 + 0.5 * Math.sin(elapsed * 1.45);
+          this.beachedTakaRig.surfFoamMat.opacity =
+            (isAwakeningBeat ? 0.36 : 0.28) + surfBreath * 0.14;
+          const surfScale = 0.96 + surfBreath * 0.07;
+          this.beachedTakaRig.surfFoamMesh.scale.set(surfScale, 1, surfScale);
+        }
+        if (this.beachedTakaRig.amberLight) {
+          this.beachedTakaRig.amberLight.intensity =
+            2.2 + Math.sin(elapsed * 1.9) * 0.16 + Math.sin(elapsed * 5.3) * 0.07;
+        }
+      }
+    }
 
-      if (this.phase !== 'title') {
+    // Synchronized storm & awakening human audio cues (gasp on beach, double-take gull call on wreck spot)
+    if (this.phase !== 'title' && !inMelahatHouse) {
+      const distToWreck = Math.hypot(
+        this.playerPos.x - BEACHED_TAKA_POS.x,
+        this.playerPos.z - BEACHED_TAKA_POS.z,
+      );
+      if (isStormBeat || isAwakeningBeat || distToWreck < 18) {
         this.stormCreakCooldownSec -= dt;
         if (this.stormCreakCooldownSec <= 0) {
-          if (Math.random() < 0.65) {
+          if (Math.random() < 0.62) {
             this.audio.playStormCreakSoft();
           } else {
             this.audio.playMetalRiggingClink();
           }
-          this.stormCreakCooldownSec = 1.9 + Math.random() * 1.6;
+          this.stormCreakCooldownSec = isStormBeat
+            ? 1.85 + Math.random() * 1.2
+            : isAwakeningBeat
+              ? 2.8 + Math.random() * 1.6
+              : 5.5 + Math.random() * 4.5;
         }
       }
-    } else {
-      this.seaUniforms.uBoatWake.value = THREE.MathUtils.damp(
-        this.seaUniforms.uBoatWake.value,
-        0,
-        2.0,
-        dt,
-      );
+      if (isAwakeningBeat) {
+        const ap = Math.min(1, this.opening.getStageElapsed() / OPENING_AWAKENING_DURATION_SEC);
+        if (!this.introWakeGaspPlayed && ap >= 0.09) {
+          this.introWakeGaspPlayed = true;
+          this.audio.playAwakeningGaspSoft();
+        }
+        if (!this.introWreckReactPlayed && ap >= 0.56) {
+          this.introWreckReactPlayed = true;
+          this.audio.playHumanReactionSoft();
+        }
+        if (!this.introGullPlayed && ap >= 0.58) {
+          this.introGullPlayed = true;
+          this.audio.playDistantGullSoft();
+        }
+      } else if (!isStormBeat && distToWreck < 24) {
+        this.gullCallCooldownSec -= dt;
+        if (this.gullCallCooldownSec <= 0) {
+          this.audio.playDistantGullSoft();
+          this.gullCallCooldownSec = 24 + Math.random() * 18;
+        }
+      }
     }
 
     // Smooth atmospheric fog depth across storm, awakening, opening shore, and calm play
@@ -2839,8 +2876,8 @@ export class CoastalStreetEngine {
       const windDrift = (1.6 + rainIntensity * 3.8) * Math.min(2.6, windGust * 0.85);
       const slantFactor = 0.12 + rainIntensity * 0.24;
 
-      const nearCenterX = isStormBeat ? this.stormBoatRig.root.position.x - 4.0 : this.playerPos.x;
-      const nearCenterZ = isStormBeat ? this.stormBoatRig.root.position.z + 3.0 : this.playerPos.z;
+      const nearCenterX = isStormBeat ? BEACHED_TAKA_POS.x - 2.0 : this.playerPos.x;
+      const nearCenterZ = isStormBeat ? BEACHED_TAKA_POS.z + 2.0 : this.playerPos.z;
       const nearAttr = this.nearRainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
       const nearArr = nearAttr.array as Float32Array;
       for (let i = 0; i < this.nearRainDrops.length; i++) {
@@ -3182,15 +3219,8 @@ export class CoastalStreetEngine {
     const swing = isMoving ? Math.sin(this.walkCycle) * strideAmp : 0;
     const shiver = cold > 0.15 ? Math.sin(elapsed * 26) * 0.018 * cold : 0;
 
-    let awakeningLift = 0;
-    let awakeningTilt = 0;
-    if (openingActive && openingSnap.stage === 'awakening') {
-      const p = Math.min(1, this.opening.getStageElapsed() / OPENING_AWAKENING_DURATION_SEC);
-      const rise = Math.min(1, p / 0.78);
-      const easedRise = 1 - Math.pow(1 - rise, 2);
-      awakeningLift = -0.34 * (1 - easedRise);
-      awakeningTilt = 0.42 * (1 - easedRise);
-    }
+    const awakeningLift = 0;
+    const awakeningTilt = 0;
 
     const legTargetL = this.melahatResting ? -1.32 : swing;
     const legTargetR = this.melahatResting ? -1.32 : -swing;
@@ -3876,36 +3906,83 @@ export class CoastalStreetEngine {
     if (inLighthouse) insideAnyBuilding = true;
     this.wasInsideAnyBuilding = insideAnyBuilding;
 
-    // Camera framing: opening storm/awakening cinema beats + player orbit + solid obstacle pullback + interior overhead
+    // Camera framing: open-sea storm taka battle -> blackout -> FIRST-PERSON human awakening -> seamless 3rd-person handoff
+    const isPortraitView = this.camera.aspect < 0.75;
+    let camRollRad = 0;
+    let targetCamFov = this.baseCameraFov;
+    let camDamp = this.melahatResting ? 2.8 : 4.5;
+
     if (this.phase === 'title') {
-      _camTargetPos.set(Math.sin(elapsed * 0.22) * 1.4 + 2.2, 4.6, 18.2);
-      _camLookAt.set(-1.2, 1.35, 4.2);
+      this.explorer.root.visible = true;
+      this.fpvWakeHands.root.visible = false;
+      _camTargetPos.set(Math.sin(elapsed * 0.18) * 1.6 - 2.2, 3.85, 16.4);
+      _camLookAt.set(9.8, 2.35, 6.8);
     } else if (openingActive && openingSnap.stage === 'storm') {
+      // Open-sea storm & 20 m taka fighting towering waves before blackout
+      this.explorer.root.visible = false;
+      this.fpvWakeHands.root.visible = false;
       const sp = Math.min(1, this.opening.getStageElapsed() / OPENING_STORM_DURATION_SEC);
-      _camTargetPos.set(
-        18.2 - sp * 1.6 + Math.sin(elapsed * 1.45) * 0.26,
-        2.15 + Math.cos(elapsed * 1.18) * 0.18,
-        14.6 + Math.sin(elapsed * 0.96) * 0.22,
-      );
-      _camLookAt.set(
-        24.0 + Math.sin(elapsed * 1.15) * 0.2,
-        0.55 + Math.sin(elapsed * 1.45) * 0.16,
-        8.0,
-      );
+      const boatPose = evaluateStormBoatPose(sp, elapsed);
+      const sCam = evaluateStormOpenSeaCamera(sp, elapsed, isPortraitView, boatPose);
+      _camTargetPos.set(sCam.posX, sCam.posY, sCam.posZ);
+      _camLookAt.set(sCam.lookX, sCam.lookY, sCam.lookZ);
+      camRollRad = sCam.rollRad;
+      targetCamFov = this.baseCameraFov + sCam.fovOffsetDeg;
+      camDamp = 7.5;
     } else if (openingActive && openingSnap.stage === 'awakening') {
+      // Strictly FIRST-PERSON human awakening on the sandy beach ("Oyuncu gözünden")
       const ap = Math.min(1, this.opening.getStageElapsed() / OPENING_AWAKENING_DURATION_SEC);
-      const ease = 1 - Math.pow(1 - ap, 2);
+      const fpv = evaluateFirstPersonAwakening(ap, elapsed);
+
+      // Compute exact destination 3rd-person orbit camera so final handoff has ZERO snap
+      const portraitDist = isPortraitView ? DEFAULT_CAMERA_DISTANCE + 1.4 : DEFAULT_CAMERA_DISTANCE;
+      _stepStartPos.x = OPENING_WAKE_POS.x;
+      _stepStartPos.z = OPENING_WAKE_POS.z;
+      const handoffOrbit = computeOrbitCameraPosition(
+        _stepStartPos,
+        { yaw: -1.34, pitch: DEFAULT_CAMERA_PITCH },
+        portraitDist,
+        1.45,
+      );
+      const handoffLookX = OPENING_WAKE_POS.x - Math.sin(-1.34) * 1.1;
+      const handoffLookY = 1.38;
+      const handoffLookZ = OPENING_WAKE_POS.z - Math.cos(-1.34) * 1.1;
+
       _camTargetPos.set(
-        THREE.MathUtils.lerp(7.6, this.playerPos.x + 1.8, ease),
-        THREE.MathUtils.lerp(1.45, 3.6, ease),
-        THREE.MathUtils.lerp(12.2, this.playerPos.z + 6.4, ease),
+        THREE.MathUtils.lerp(fpv.eyeX, handoffOrbit.x, fpv.pullbackBlend),
+        THREE.MathUtils.lerp(fpv.eyeY, Math.max(1.0, handoffOrbit.y), fpv.pullbackBlend),
+        THREE.MathUtils.lerp(fpv.eyeZ, handoffOrbit.z, fpv.pullbackBlend),
       );
       _camLookAt.set(
-        THREE.MathUtils.lerp(4.2, this.playerPos.x - 0.6, ease),
-        THREE.MathUtils.lerp(0.65, 1.25, ease),
-        THREE.MathUtils.lerp(4.2, this.playerPos.z - 0.6, ease),
+        THREE.MathUtils.lerp(fpv.lookX, handoffLookX, fpv.pullbackBlend),
+        THREE.MathUtils.lerp(fpv.lookY, handoffLookY, fpv.pullbackBlend),
+        THREE.MathUtils.lerp(fpv.lookZ, handoffLookZ, fpv.pullbackBlend),
       );
+      camRollRad = THREE.MathUtils.lerp(fpv.rollRad, 0, fpv.pullbackBlend);
+      targetCamFov = this.baseCameraFov + fpv.fovOffsetDeg * (1 - fpv.pullbackBlend);
+
+      // Snap directly inside first frame of blackout so camera never sweeps across ocean/beach
+      if (ap < 0.04) {
+        this.camera.position.copy(_camTargetPos);
+        _currentLookAt.copy(_camLookAt);
+      }
+
+      // Hide explorer body strictly while inside head; reveal cleanly as camera pulls back behind shoulders
+      this.explorer.root.visible = fpv.pullbackBlend >= 0.35;
+      this.fpvWakeHands.root.visible = fpv.showHands;
+      if (fpv.showHands) {
+        const lLift = fpv.handLeftRaise;
+        const rLift = fpv.handRightRaise;
+        const breathBob = Math.sin(elapsed * 2.35) * 0.015;
+        this.fpvWakeHands.leftArm.position.set(-0.24 + lLift * 0.05, -0.44 + lLift * 0.22 + breathBob, -0.44 - lLift * 0.08);
+        this.fpvWakeHands.leftArm.rotation.set(0.28 - lLift * 0.38, 0.18 + lLift * 0.12, -0.14 - lLift * 0.08);
+        this.fpvWakeHands.rightArm.position.set(0.24 - rLift * 0.06, -0.44 + rLift * 0.25 + breathBob, -0.42 - rLift * 0.1);
+        this.fpvWakeHands.rightArm.rotation.set(0.28 - rLift * 0.44, -0.18 - rLift * 0.14, 0.14 + rLift * 0.1);
+      }
+      camDamp = 9.0;
     } else if (this.melahatResting) {
+      this.explorer.root.visible = true;
+      this.fpvWakeHands.root.visible = false;
       // Calm seated portrait framing showing the player on the divan, oil lamp, and wood stove together
       _camTargetPos.set(
         MELAHAT_HOUSE_CENTER.x - 0.15,
@@ -3918,6 +3995,8 @@ export class CoastalStreetEngine {
         MELAHAT_HOUSE_CENTER.z - 0.55,
       );
     } else {
+      this.explorer.root.visible = true;
+      this.fpvWakeHands.root.visible = false;
       // Smooth indoor/outdoor doorway blend so crossing thresholds never snaps distance, pitch, or obstruction pull
       this.camIndoorBlend = THREE.MathUtils.damp(
         this.camIndoorBlend,
@@ -3960,22 +4039,24 @@ export class CoastalStreetEngine {
     }
 
     const onMelahatStairNow = inMelahatHouse && isOnMelahatStairs(this.playerPos.x, this.playerPos.z);
-    const camDamp =
-      openingActive && openingSnap.stage === 'storm'
-        ? 6.5
-        : this.melahatResting
-          ? 2.8
-          : onMelahatStairNow
-            ? 3.6
-            : 4.5;
+    if (onMelahatStairNow && !openingActive && !this.melahatResting) {
+      camDamp = 3.6;
+    }
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTargetPos.x, camDamp, dt);
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camTargetPos.y, camDamp, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camTargetPos.z, camDamp, dt);
 
-    _currentLookAt.x = THREE.MathUtils.damp(_currentLookAt.x, _camLookAt.x, 5.2, dt);
-    _currentLookAt.y = THREE.MathUtils.damp(_currentLookAt.y, _camLookAt.y, 5.2, dt);
-    _currentLookAt.z = THREE.MathUtils.damp(_currentLookAt.z, _camLookAt.z, 5.2, dt);
+    _currentLookAt.x = THREE.MathUtils.damp(_currentLookAt.x, _camLookAt.x, openingActive && openingSnap.stage === 'awakening' ? 9.5 : 5.2, dt);
+    _currentLookAt.y = THREE.MathUtils.damp(_currentLookAt.y, _camLookAt.y, openingActive && openingSnap.stage === 'awakening' ? 9.5 : 5.2, dt);
+    _currentLookAt.z = THREE.MathUtils.damp(_currentLookAt.z, _camLookAt.z, openingActive && openingSnap.stage === 'awakening' ? 9.5 : 5.2, dt);
     this.camera.lookAt(_currentLookAt);
+    if (Math.abs(camRollRad) > 0.0005) {
+      this.camera.rotateZ(camRollRad);
+    }
+    if (Math.abs(this.camera.fov - targetCamFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetCamFov, 5.5, dt);
+      this.camera.updateProjectionMatrix();
+    }
 
     this.emitSnapshot(false);
   }
@@ -4120,6 +4201,9 @@ export class CoastalStreetEngine {
     this.memoryTrace.dispose();
     this.spatialMemoryRig.dispose();
     this.humanMemoryRig.dispose();
+    this.beachedTakaRig?.dispose();
+    this.stormTakaRig?.dispose();
+    this.fpvWakeHands.dispose();
     this.textures.dispose();
     this.scene.environment = null;
     this.environmentTex.dispose();

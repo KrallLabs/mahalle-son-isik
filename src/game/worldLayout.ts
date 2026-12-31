@@ -1005,17 +1005,17 @@ export const WORLD_OBSTACLES: ObstacleDef[] = [
     blocksCamera: false,
     collider: { minX: -14.55, maxX: -13.05, minZ: 17.5, maxZ: 18.9, label: 'rubble_south_plaza' },
   },
-  // Beached small boat framing the coastal curb south of the pier
+  // Grounded 20 m Karadeniz fishing taka resting on coastal rocks south of the pier
   {
     id: 'beached_boat_shore',
     kind: 'beached_boat',
-    x: 4.95,
-    z: 3.1,
-    width: 1.5,
-    depth: 3.4,
-    height: 1.0,
+    x: 13.0,
+    z: 9.2,
+    width: 6.4,
+    depth: 20.0,
+    height: 7.0,
     blocksCamera: false,
-    collider: { minX: 4.2, maxX: 5.7, minZ: 1.4, maxZ: 4.8, label: 'beached_boat_shore' },
+    collider: { minX: 9.8, maxX: 16.2, minZ: -0.8, maxZ: 19.2, label: 'beached_boat_shore' },
   },
   // Pier stored gear tucked cleanly against railings (leaving > 2.8m center deck)
   {
